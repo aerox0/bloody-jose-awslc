@@ -1,4 +1,4 @@
-/// Narrow C-ABI bindings to `jose_shim.c` (stateless AWS-LC `libanomaly_awslc_crypto` shim).
+/// Narrow C-ABI bindings to `jose_shim.c` (thread-local key-cached AWS-LC `libanomaly_awslc_crypto` shim).
 ///
 /// Trust boundary:
 /// - Linking `bloody_jose_awslc` compiles `jose_shim.c` and runs trusted native code from
@@ -6,8 +6,9 @@
 /// - Every operation on `Sys` is `priv fn`, so callers outside `bloody_jose_awslc` can reach
 ///   native code only through `Live` (added in Task 3.2), which validates inputs before crossing C.
 /// - Zero `std.Unsafe` in Blood code: all crossings use slices, scalars, and `@repr(C)` structs.
-/// - `Sys` is `shareable`: every C entry point is stateless, uses stack-local or per-call AWS-LC
-///   contexts, clears `ERR_clear_error()` on entry and exit, and cleanses secret buffers.
+/// - `Sys` is `shareable`: every C entry point uses only stack-local or strictly thread-local
+///   cached AWS-LC contexts (zero shared mutable state or locks), clears `ERR_clear_error()` on
+///   entry and exit, and cleanses secret buffers on eviction and thread exit.
 namespace bloody_jose_awslc
 
 priv const BJ_OK: i32 = 0
@@ -58,7 +59,7 @@ priv fn empty_rsa_key_lens() -> RsaKeyLens {
     }
 }
 
-/// Narrow `extern service` binding the exact 25 `blood_jose_*` C symbols from `jose_shim.c`.
+/// Narrow `extern service` binding the exact 26 `blood_jose_*` C symbols from `jose_shim.c`.
 pub shareable extern service Sys {
     priv fn hmac(
         hash_alg: u32,
@@ -157,6 +158,13 @@ pub shareable extern service Sys {
         mut out_x: [u8],
         mut out_y: [u8],
     ) -> i32 = "blood_jose_ec_generate"
+
+    priv fn ec_public(
+        curve: u32,
+        priv_d: [u8],
+        mut out_x: [u8],
+        mut out_y: [u8],
+    ) -> i32 = "blood_jose_ec_public"
 
     priv fn ec_sign(
         curve: u32,

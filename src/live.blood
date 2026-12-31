@@ -327,7 +327,7 @@ priv fn run_rsa_verify(
     ) == 1i32
 }
 
-/// Stateless AWS-LC layer implementing all 28 operations of `bloody_jose.JoseCrypto`.
+/// AWS-LC layer implementing all 29 operations of `bloody_jose.JoseCrypto`.
 ///
 /// Wire explicitly with `provide { bloody_jose_awslc.Sys, bloody_jose_awslc.Live }`.
 /// Contains no `default` layer and no fallback to `bloody_jose.PureCrypto`.
@@ -640,6 +640,32 @@ pub layer Live: bloody_jose.JoseCrypto needs { Sys } {
             pub_x: pub_x,
             pub_y: pub_y,
         }
+    }
+
+    fn ec_public(
+        crv: bloody_jose.EcCurve,
+        priv_d: [u8],
+    ) -> (Vec<u8>, Vec<u8>) fails { bloody_jose.JoseError } {
+        let spec: CurveSpec = curve_spec(crv)
+        if priv_d.len() != spec.coord_len {
+            fail bloody_jose.JoseError.new(.JwkInvalid, "invalid EC private key length")
+        }
+        let pub_x: Vec<u8> = std.Vec.zeroed_u8(spec.coord_len)
+        let pub_y: Vec<u8> = std.Vec.zeroed_u8(spec.coord_len)
+        errdefer std.crypto.Wipe.wipe_in_place(mut pub_x)
+        errdefer std.crypto.Wipe.wipe_in_place(mut pub_y)
+        let rc: i32 = {
+            let x_dst: [u8] = Vec.slice_mut<u8>(mut pub_x, 0u64, spec.coord_len)
+            let y_dst: [u8] = Vec.slice_mut<u8>(mut pub_y, 0u64, spec.coord_len)
+            Sys.ec_public(spec.id, priv_d, mut x_dst, mut y_dst)
+        }
+        if rc == BJ_ERR_INVALID_INPUT {
+            fail bloody_jose.JoseError.new(.JwkInvalid, "invalid EC private key")
+        }
+        if rc != BJ_OK {
+            fail bloody_jose.JoseError.new(.Generic, "EC public key derivation failed")
+        }
+        (pub_x, pub_y)
     }
 
     fn ec_sign(

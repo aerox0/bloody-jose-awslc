@@ -1,9 +1,11 @@
 /*
- * Stateless C11 shim bridging `bloody_jose_awslc` to symbol-prefixed AWS-LC
+ * C11 shim bridging `bloody_jose_awslc` to symbol-prefixed AWS-LC
  * (`libanomaly_awslc_crypto`).
  *
- * - Exports strictly the 25 `blood_jose_*` entry points; all internal helpers are `static`.
- * - Completely stateless: zero global mutable state, no handle table, no locks, no config loading.
+ * - Exports strictly the 26 `blood_jose_*` entry points; all internal helpers are `static`.
+ * - Bounded thread-local prepared-key cache (4 LRU slots per key family, zero global locks,
+ *   destroyed and `OPENSSL_cleanse`'d on eviction and thread exit via `pthread_key_create` /
+ *   `FlsAlloc`), matched byte-for-byte with constant-time `CRYPTO_memcmp`.
  * - Clears the thread-local AWS-LC error queue (`ERR_clear_error()`) on every entry and exit path.
  * - Zeroizes temporary secret buffers, BIGNUMs, and partial output buffers via `OPENSSL_cleanse`
  *   / `BN_clear_free` before returning errors.
@@ -14,6 +16,12 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 #include <openssl/aead.h>
 #include <openssl/aes.h>
@@ -391,10 +399,9 @@ static RSA *build_rsa_private(
     }
 
     /*
-     * Construct directly via RSA_set0_* (avoiding 8 BN_dup allocations and two
-     * redundant RSA_check_key calls per signing/decryption; bloody_jose already
-     * verifies full RSA CRT invariants on import/keygen, and AWS-LC's private
-     * transform enforces Bellcore fault checks `m^e == c mod n` on every op).
+     * Construct via RSA_set0_* (avoiding 8 BN_dup allocations) and run full
+     * `RSA_check_key` on CRT cache misses; hits reuse the validated RSA*
+     * (along with its BN_MONT_CTX and blinding state) from thread-local cache.
      */
     rsa = RSA_new();
     if (rsa == NULL) {
@@ -425,6 +432,12 @@ static RSA *build_rsa_private(
         bn_dp = NULL;
         bn_dq = NULL;
         bn_qi = NULL;
+    }
+
+    if (has_all_crt && RSA_check_key(rsa) != 1) {
+        RSA_free(rsa);
+        rsa = NULL;
+        goto done;
     }
 
     if (RSA_bits(rsa) < BJ_MIN_RSA_BITS || RSA_bits(rsa) > BJ_MAX_RSA_BITS) {
@@ -499,6 +512,774 @@ static EVP_PKEY_CTX *new_oaep_ctx(EVP_PKEY *pkey, const EVP_MD *md, int is_encry
         return NULL;
     }
     return ctx;
+}
+
+/* ------------------------------------------------------------------------- */
+/* 0. Bounded Thread-Local Prepared-Key Cache (4 LRU slots per family)       */
+/* ------------------------------------------------------------------------- */
+
+#define BJ_CACHE_SLOTS    4u
+#define BJ_EC_MAX_COORD   66u
+#define BJ_MLDSA_MAX_PUB  BJ_MLDSA87_PUB_LEN
+
+typedef struct {
+    RSA *rsa;
+    EVP_PKEY *pkey;
+    uint8_t *blob;
+    size_t lens[8];
+    size_t total_len;
+    uint64_t tick;
+} bj_rsa_priv_slot;
+
+typedef struct {
+    RSA *rsa;
+    EVP_PKEY *pkey;
+    uint8_t *blob;
+    size_t n_len;
+    size_t e_len;
+    uint64_t tick;
+} bj_rsa_pub_slot;
+
+typedef struct {
+    EC_KEY *ec;
+    uint32_t curve;
+    size_t coord_len;
+    uint8_t priv_d[BJ_EC_MAX_COORD];
+    int has_pub;
+    uint8_t pub_x[BJ_EC_MAX_COORD];
+    uint8_t pub_y[BJ_EC_MAX_COORD];
+    uint64_t tick;
+} bj_ec_priv_slot;
+
+typedef struct {
+    EC_KEY *ec;
+    uint32_t curve;
+    size_t coord_len;
+    uint8_t pub_x[BJ_EC_MAX_COORD];
+    uint8_t pub_y[BJ_EC_MAX_COORD];
+    uint64_t tick;
+} bj_ec_pub_slot;
+
+typedef struct {
+    int valid;
+    uint8_t seed[ED25519_SEED_LEN];
+    uint8_t pub[ED25519_PUBLIC_KEY_LEN];
+    uint8_t priv[ED25519_PRIVATE_KEY_LEN];
+    uint64_t tick;
+} bj_ed25519_slot;
+
+typedef struct {
+    EVP_PKEY *pkey;
+    uint32_t alg_id;
+    uint8_t seed[BJ_MLDSA_SEED_LEN];
+    uint8_t *pk_copy;
+    size_t pk_len;
+    uint64_t tick;
+} bj_mldsa_priv_slot;
+
+typedef struct {
+    EVP_PKEY *pkey;
+    uint32_t alg_id;
+    uint8_t *pk_blob;
+    size_t pk_len;
+    uint64_t tick;
+} bj_mldsa_pub_slot;
+
+typedef struct {
+    uint64_t clock;
+    bj_rsa_priv_slot rsa_priv[BJ_CACHE_SLOTS];
+    bj_rsa_pub_slot rsa_pub[BJ_CACHE_SLOTS];
+    bj_ec_priv_slot ec_priv[BJ_CACHE_SLOTS];
+    bj_ec_pub_slot ec_pub[BJ_CACHE_SLOTS];
+    bj_ed25519_slot ed25519[BJ_CACHE_SLOTS];
+    bj_mldsa_priv_slot mldsa_priv[BJ_CACHE_SLOTS];
+    bj_mldsa_pub_slot mldsa_pub[BJ_CACHE_SLOTS];
+} bj_tls_cache;
+
+static void bj_clear_rsa_priv_slot(bj_rsa_priv_slot *s) {
+    if (s->pkey != NULL) {
+        EVP_PKEY_free(s->pkey);
+    }
+    if (s->rsa != NULL) {
+        RSA_free(s->rsa);
+    }
+    if (s->blob != NULL) {
+        OPENSSL_cleanse(s->blob, s->total_len);
+        OPENSSL_free(s->blob);
+    }
+    OPENSSL_cleanse(s, sizeof(*s));
+}
+
+static void bj_clear_rsa_pub_slot(bj_rsa_pub_slot *s) {
+    if (s->pkey != NULL) {
+        EVP_PKEY_free(s->pkey);
+    }
+    if (s->rsa != NULL) {
+        RSA_free(s->rsa);
+    }
+    if (s->blob != NULL) {
+        OPENSSL_free(s->blob);
+    }
+    memset(s, 0, sizeof(*s));
+}
+
+static void bj_clear_ec_priv_slot(bj_ec_priv_slot *s) {
+    if (s->ec != NULL) {
+        EC_KEY_free(s->ec);
+    }
+    OPENSSL_cleanse(s, sizeof(*s));
+}
+
+static void bj_clear_ec_pub_slot(bj_ec_pub_slot *s) {
+    if (s->ec != NULL) {
+        EC_KEY_free(s->ec);
+    }
+    memset(s, 0, sizeof(*s));
+}
+
+static void bj_clear_ed25519_slot(bj_ed25519_slot *s) {
+    OPENSSL_cleanse(s, sizeof(*s));
+}
+
+static void bj_clear_mldsa_priv_slot(bj_mldsa_priv_slot *s) {
+    if (s->pkey != NULL) {
+        EVP_PKEY_free(s->pkey);
+    }
+    if (s->pk_copy != NULL) {
+        OPENSSL_free(s->pk_copy);
+    }
+    OPENSSL_cleanse(s, sizeof(*s));
+}
+
+static void bj_clear_mldsa_pub_slot(bj_mldsa_pub_slot *s) {
+    if (s->pkey != NULL) {
+        EVP_PKEY_free(s->pkey);
+    }
+    if (s->pk_blob != NULL) {
+        OPENSSL_free(s->pk_blob);
+    }
+    memset(s, 0, sizeof(*s));
+}
+
+static void bj_tls_destroy(void *ptr) {
+    bj_tls_cache *c = (bj_tls_cache *)ptr;
+    if (c == NULL) {
+        return;
+    }
+    for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+        bj_clear_rsa_priv_slot(&c->rsa_priv[i]);
+        bj_clear_rsa_pub_slot(&c->rsa_pub[i]);
+        bj_clear_ec_priv_slot(&c->ec_priv[i]);
+        bj_clear_ec_pub_slot(&c->ec_pub[i]);
+        bj_clear_ed25519_slot(&c->ed25519[i]);
+        bj_clear_mldsa_priv_slot(&c->mldsa_priv[i]);
+        bj_clear_mldsa_pub_slot(&c->mldsa_pub[i]);
+    }
+    OPENSSL_cleanse(c, sizeof(*c));
+    OPENSSL_free(c);
+}
+
+#if defined(_WIN32)
+static INIT_ONCE g_bj_tls_once = INIT_ONCE_STATIC_INIT;
+static DWORD g_bj_fls_key = FLS_OUT_OF_INDEXES;
+
+static VOID WINAPI bj_tls_destroy_win(PVOID ptr) {
+    bj_tls_destroy(ptr);
+}
+
+static BOOL CALLBACK bj_tls_init_win(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    g_bj_fls_key = FlsAlloc(bj_tls_destroy_win);
+    return TRUE;
+}
+
+static bj_tls_cache *bj_tls_get(void) {
+    InitOnceExecuteOnce(&g_bj_tls_once, bj_tls_init_win, NULL, NULL);
+    if (g_bj_fls_key == FLS_OUT_OF_INDEXES) {
+        return NULL;
+    }
+    bj_tls_cache *c = (bj_tls_cache *)FlsGetValue(g_bj_fls_key);
+    if (c == NULL) {
+        c = (bj_tls_cache *)OPENSSL_malloc(sizeof(*c));
+        if (c == NULL) {
+            return NULL;
+        }
+        memset(c, 0, sizeof(*c));
+        if (!FlsSetValue(g_bj_fls_key, c)) {
+            OPENSSL_free(c);
+            return NULL;
+        }
+    }
+    return c;
+}
+#else
+static pthread_once_t g_bj_tls_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_bj_tls_key;
+static int g_bj_tls_ready = 0;
+
+static void bj_tls_init_posix(void) {
+    if (pthread_key_create(&g_bj_tls_key, bj_tls_destroy) == 0) {
+        g_bj_tls_ready = 1;
+    }
+}
+
+static bj_tls_cache *bj_tls_get(void) {
+    if (pthread_once(&g_bj_tls_once, bj_tls_init_posix) != 0 || !g_bj_tls_ready) {
+        return NULL;
+    }
+    bj_tls_cache *c = (bj_tls_cache *)pthread_getspecific(g_bj_tls_key);
+    if (c == NULL) {
+        c = (bj_tls_cache *)OPENSSL_malloc(sizeof(*c));
+        if (c == NULL) {
+            return NULL;
+        }
+        memset(c, 0, sizeof(*c));
+        if (pthread_setspecific(g_bj_tls_key, c) != 0) {
+            OPENSSL_free(c);
+            return NULL;
+        }
+    }
+    return c;
+}
+#endif
+
+static int bj_get_rsa_private(
+    const uint8_t *n, size_t n_len,
+    const uint8_t *e, size_t e_len,
+    const uint8_t *d, size_t d_len,
+    const uint8_t *p, size_t p_len,
+    const uint8_t *q, size_t q_len,
+    const uint8_t *dp, size_t dp_len,
+    const uint8_t *dq, size_t dq_len,
+    const uint8_t *qi, size_t qi_len,
+    RSA **out_rsa,
+    EVP_PKEY **out_pkey,
+    int *out_owned
+) {
+    *out_rsa = NULL;
+    if (out_pkey != NULL) *out_pkey = NULL;
+    *out_owned = 0;
+
+    const uint8_t *ptrs[8] = { n, e, d, p, q, dp, dq, qi };
+    size_t lens[8] = { n_len, e_len, d_len, p_len, q_len, dp_len, dq_len, qi_len };
+
+    int cacheable = 1;
+    size_t total_len = 0u;
+    for (size_t f = 0u; f < 8u; f++) {
+        if (lens[f] > BJ_RSA_MAX_BYTES || (lens[f] > 0u && ptrs[f] == NULL)) {
+            cacheable = 0;
+            break;
+        }
+        total_len += lens[f];
+    }
+
+    bj_tls_cache *c = cacheable ? bj_tls_get() : NULL;
+    if (c != NULL) {
+        size_t hit_idx = BJ_CACHE_SLOTS;
+        for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+            bj_rsa_priv_slot *s = &c->rsa_priv[i];
+            if (s->rsa == NULL || s->total_len != total_len) {
+                continue;
+            }
+            int len_eq = 1;
+            for (size_t f = 0u; f < 8u; f++) {
+                if (s->lens[f] != lens[f]) {
+                    len_eq = 0;
+                    break;
+                }
+            }
+            if (!len_eq) {
+                continue;
+            }
+            uint32_t diff = 0u;
+            size_t off = 0u;
+            for (size_t f = 0u; f < 8u; f++) {
+                if (lens[f] > 0u) {
+                    diff |= (uint32_t)(CRYPTO_memcmp(s->blob + off, ptrs[f], lens[f]) != 0);
+                    off += lens[f];
+                }
+            }
+            if (diff == 0u) {
+                hit_idx = i;
+            }
+        }
+        if (hit_idx < BJ_CACHE_SLOTS) {
+            bj_rsa_priv_slot *s = &c->rsa_priv[hit_idx];
+            s->tick = ++c->clock;
+            *out_rsa = s->rsa;
+            if (out_pkey != NULL) *out_pkey = s->pkey;
+            *out_owned = 0;
+            return 1;
+        }
+    }
+
+    RSA *rsa = build_rsa_private(n, n_len, e, e_len, d, d_len,
+                                 p, p_len, q, q_len, dp, dp_len, dq, dq_len, qi, qi_len);
+    if (rsa == NULL) {
+        return 0;
+    }
+    EVP_PKEY *pkey = EVP_PKEY_new();
+    if (pkey == NULL || EVP_PKEY_set1_RSA(pkey, rsa) != 1) {
+        EVP_PKEY_free(pkey);
+        RSA_free(rsa);
+        return 0;
+    }
+
+    if (c != NULL && total_len > 0u) {
+        uint8_t *blob = (uint8_t *)OPENSSL_malloc(total_len);
+        if (blob != NULL) {
+            size_t off = 0u;
+            for (size_t f = 0u; f < 8u; f++) {
+                if (lens[f] > 0u) {
+                    memcpy(blob + off, ptrs[f], lens[f]);
+                    off += lens[f];
+                }
+            }
+            size_t victim = 0u;
+            for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+                if (c->rsa_priv[i].rsa == NULL) {
+                    victim = i;
+                    break;
+                }
+                if (c->rsa_priv[i].tick < c->rsa_priv[victim].tick) {
+                    victim = i;
+                }
+            }
+            bj_clear_rsa_priv_slot(&c->rsa_priv[victim]);
+            bj_rsa_priv_slot *s = &c->rsa_priv[victim];
+            s->rsa = rsa;
+            s->pkey = pkey;
+            s->blob = blob;
+            memcpy(s->lens, lens, sizeof(lens));
+            s->total_len = total_len;
+            s->tick = ++c->clock;
+            *out_rsa = rsa;
+            if (out_pkey != NULL) *out_pkey = pkey;
+            *out_owned = 0;
+            return 1;
+        }
+    }
+
+    *out_rsa = rsa;
+    if (out_pkey != NULL) {
+        *out_pkey = pkey;
+    } else {
+        EVP_PKEY_free(pkey);
+    }
+    *out_owned = 1;
+    return 1;
+}
+
+static int bj_get_rsa_public(
+    const uint8_t *n, size_t n_len,
+    const uint8_t *e, size_t e_len,
+    RSA **out_rsa,
+    EVP_PKEY **out_pkey,
+    int *out_owned
+) {
+    *out_rsa = NULL;
+    if (out_pkey != NULL) *out_pkey = NULL;
+    *out_owned = 0;
+
+    int cacheable = (n != NULL && e != NULL && n_len > 0u && e_len > 0u &&
+                     n_len <= BJ_RSA_MAX_BYTES && e_len <= BJ_RSA_MAX_BYTES);
+    bj_tls_cache *c = cacheable ? bj_tls_get() : NULL;
+    if (c != NULL) {
+        for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+            bj_rsa_pub_slot *s = &c->rsa_pub[i];
+            if (s->rsa != NULL && s->n_len == n_len && s->e_len == e_len &&
+                CRYPTO_memcmp(s->blob, n, n_len) == 0 &&
+                CRYPTO_memcmp(s->blob + n_len, e, e_len) == 0) {
+                s->tick = ++c->clock;
+                *out_rsa = s->rsa;
+                if (out_pkey != NULL) *out_pkey = s->pkey;
+                *out_owned = 0;
+                return 1;
+            }
+        }
+    }
+
+    RSA *rsa = build_rsa_public(n, n_len, e, e_len);
+    if (rsa == NULL) {
+        return 0;
+    }
+    EVP_PKEY *pkey = EVP_PKEY_new();
+    if (pkey == NULL || EVP_PKEY_set1_RSA(pkey, rsa) != 1) {
+        EVP_PKEY_free(pkey);
+        RSA_free(rsa);
+        return 0;
+    }
+
+    if (c != NULL) {
+        uint8_t *blob = (uint8_t *)OPENSSL_malloc(n_len + e_len);
+        if (blob != NULL) {
+            memcpy(blob, n, n_len);
+            memcpy(blob + n_len, e, e_len);
+            size_t victim = 0u;
+            for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+                if (c->rsa_pub[i].rsa == NULL) {
+                    victim = i;
+                    break;
+                }
+                if (c->rsa_pub[i].tick < c->rsa_pub[victim].tick) {
+                    victim = i;
+                }
+            }
+            bj_clear_rsa_pub_slot(&c->rsa_pub[victim]);
+            bj_rsa_pub_slot *s = &c->rsa_pub[victim];
+            s->rsa = rsa;
+            s->pkey = pkey;
+            s->blob = blob;
+            s->n_len = n_len;
+            s->e_len = e_len;
+            s->tick = ++c->clock;
+            *out_rsa = rsa;
+            if (out_pkey != NULL) *out_pkey = pkey;
+            *out_owned = 0;
+            return 1;
+        }
+    }
+
+    *out_rsa = rsa;
+    if (out_pkey != NULL) {
+        *out_pkey = pkey;
+    } else {
+        EVP_PKEY_free(pkey);
+    }
+    *out_owned = 1;
+    return 1;
+}
+
+static int bj_get_ec_private(
+    uint32_t curve,
+    const uint8_t *priv_d, size_t priv_d_len,
+    EC_KEY **out_ec,
+    size_t *out_coord_len,
+    bj_ec_priv_slot **out_slot,
+    int *out_owned
+) {
+    *out_ec = NULL;
+    if (out_coord_len != NULL) *out_coord_len = 0u;
+    if (out_slot != NULL) *out_slot = NULL;
+    *out_owned = 0;
+
+    int nid = 0;
+    size_t coord_len = 0u;
+    if (!select_ec_curve(curve, &nid, &coord_len) ||
+        priv_d == NULL || priv_d_len != coord_len || coord_len > BJ_EC_MAX_COORD) {
+        return 0;
+    }
+
+    bj_tls_cache *c = bj_tls_get();
+    if (c != NULL) {
+        size_t hit_idx = BJ_CACHE_SLOTS;
+        for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+            bj_ec_priv_slot *s = &c->ec_priv[i];
+            if (s->ec != NULL && s->curve == curve && s->coord_len == coord_len &&
+                CRYPTO_memcmp(s->priv_d, priv_d, coord_len) == 0) {
+                hit_idx = i;
+            }
+        }
+        if (hit_idx < BJ_CACHE_SLOTS) {
+            bj_ec_priv_slot *s = &c->ec_priv[hit_idx];
+            s->tick = ++c->clock;
+            *out_ec = s->ec;
+            if (out_coord_len != NULL) *out_coord_len = coord_len;
+            if (out_slot != NULL) *out_slot = s;
+            *out_owned = 0;
+            return 1;
+        }
+    }
+
+    EC_KEY *ec = build_ec_private(curve, priv_d, priv_d_len, &coord_len);
+    if (ec == NULL) {
+        return 0;
+    }
+    if (c != NULL) {
+        size_t victim = 0u;
+        for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+            if (c->ec_priv[i].ec == NULL) {
+                victim = i;
+                break;
+            }
+            if (c->ec_priv[i].tick < c->ec_priv[victim].tick) {
+                victim = i;
+            }
+        }
+        bj_clear_ec_priv_slot(&c->ec_priv[victim]);
+        bj_ec_priv_slot *s = &c->ec_priv[victim];
+        s->ec = ec;
+        s->curve = curve;
+        s->coord_len = coord_len;
+        memcpy(s->priv_d, priv_d, coord_len);
+        s->has_pub = 0;
+        s->tick = ++c->clock;
+        *out_ec = ec;
+        if (out_coord_len != NULL) *out_coord_len = coord_len;
+        if (out_slot != NULL) *out_slot = s;
+        *out_owned = 0;
+        return 1;
+    }
+
+    *out_ec = ec;
+    if (out_coord_len != NULL) *out_coord_len = coord_len;
+    *out_owned = 1;
+    return 1;
+}
+
+static int bj_get_ec_public(
+    uint32_t curve,
+    const uint8_t *pub_x, size_t pub_x_len,
+    const uint8_t *pub_y, size_t pub_y_len,
+    EC_KEY **out_ec,
+    size_t *out_coord_len,
+    int *out_owned
+) {
+    *out_ec = NULL;
+    if (out_coord_len != NULL) *out_coord_len = 0u;
+    *out_owned = 0;
+
+    int nid = 0;
+    size_t coord_len = 0u;
+    if (!select_ec_curve(curve, &nid, &coord_len) ||
+        pub_x == NULL || pub_y == NULL ||
+        pub_x_len != coord_len || pub_y_len != coord_len || coord_len > BJ_EC_MAX_COORD) {
+        return 0;
+    }
+
+    bj_tls_cache *c = bj_tls_get();
+    if (c != NULL) {
+        for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+            bj_ec_pub_slot *s = &c->ec_pub[i];
+            if (s->ec != NULL && s->curve == curve && s->coord_len == coord_len &&
+                CRYPTO_memcmp(s->pub_x, pub_x, coord_len) == 0 &&
+                CRYPTO_memcmp(s->pub_y, pub_y, coord_len) == 0) {
+                s->tick = ++c->clock;
+                *out_ec = s->ec;
+                if (out_coord_len != NULL) *out_coord_len = coord_len;
+                *out_owned = 0;
+                return 1;
+            }
+        }
+    }
+
+    EC_KEY *ec = build_ec_public(curve, pub_x, pub_x_len, pub_y, pub_y_len, &coord_len);
+    if (ec == NULL) {
+        return 0;
+    }
+    if (c != NULL) {
+        size_t victim = 0u;
+        for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+            if (c->ec_pub[i].ec == NULL) {
+                victim = i;
+                break;
+            }
+            if (c->ec_pub[i].tick < c->ec_pub[victim].tick) {
+                victim = i;
+            }
+        }
+        bj_clear_ec_pub_slot(&c->ec_pub[victim]);
+        bj_ec_pub_slot *s = &c->ec_pub[victim];
+        s->ec = ec;
+        s->curve = curve;
+        s->coord_len = coord_len;
+        memcpy(s->pub_x, pub_x, coord_len);
+        memcpy(s->pub_y, pub_y, coord_len);
+        s->tick = ++c->clock;
+        *out_ec = ec;
+        if (out_coord_len != NULL) *out_coord_len = coord_len;
+        *out_owned = 0;
+        return 1;
+    }
+
+    *out_ec = ec;
+    if (out_coord_len != NULL) *out_coord_len = coord_len;
+    *out_owned = 1;
+    return 1;
+}
+
+static void bj_get_ed25519_keypair(
+    const uint8_t seed[ED25519_SEED_LEN],
+    uint8_t out_pub[ED25519_PUBLIC_KEY_LEN],
+    uint8_t out_priv[ED25519_PRIVATE_KEY_LEN]
+) {
+    bj_tls_cache *c = bj_tls_get();
+    if (c != NULL) {
+        size_t hit_idx = BJ_CACHE_SLOTS;
+        for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+            bj_ed25519_slot *s = &c->ed25519[i];
+            if (s->valid && CRYPTO_memcmp(s->seed, seed, ED25519_SEED_LEN) == 0) {
+                hit_idx = i;
+            }
+        }
+        if (hit_idx < BJ_CACHE_SLOTS) {
+            bj_ed25519_slot *s = &c->ed25519[hit_idx];
+            s->tick = ++c->clock;
+            if (out_pub != NULL) memcpy(out_pub, s->pub, ED25519_PUBLIC_KEY_LEN);
+            if (out_priv != NULL) memcpy(out_priv, s->priv, ED25519_PRIVATE_KEY_LEN);
+            return;
+        }
+    }
+
+    uint8_t pub[ED25519_PUBLIC_KEY_LEN];
+    uint8_t priv[ED25519_PRIVATE_KEY_LEN];
+    ED25519_keypair_from_seed(pub, priv, seed);
+    if (out_pub != NULL) memcpy(out_pub, pub, ED25519_PUBLIC_KEY_LEN);
+    if (out_priv != NULL) memcpy(out_priv, priv, ED25519_PRIVATE_KEY_LEN);
+
+    if (c != NULL) {
+        size_t victim = 0u;
+        for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+            if (!c->ed25519[i].valid) {
+                victim = i;
+                break;
+            }
+            if (c->ed25519[i].tick < c->ed25519[victim].tick) {
+                victim = i;
+            }
+        }
+        bj_clear_ed25519_slot(&c->ed25519[victim]);
+        bj_ed25519_slot *s = &c->ed25519[victim];
+        memcpy(s->seed, seed, ED25519_SEED_LEN);
+        memcpy(s->pub, pub, ED25519_PUBLIC_KEY_LEN);
+        memcpy(s->priv, priv, ED25519_PRIVATE_KEY_LEN);
+        s->valid = 1;
+        s->tick = ++c->clock;
+    }
+
+    OPENSSL_cleanse(priv, sizeof(priv));
+    OPENSSL_cleanse(pub, sizeof(pub));
+}
+
+static int bj_get_mldsa_private(
+    uint32_t alg_id,
+    int nid,
+    const uint8_t seed[BJ_MLDSA_SEED_LEN],
+    EVP_PKEY **out_pkey,
+    bj_mldsa_priv_slot **out_slot,
+    int *out_owned
+) {
+    *out_pkey = NULL;
+    if (out_slot != NULL) *out_slot = NULL;
+    *out_owned = 0;
+
+    bj_tls_cache *c = bj_tls_get();
+    if (c != NULL) {
+        size_t hit_idx = BJ_CACHE_SLOTS;
+        for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+            bj_mldsa_priv_slot *s = &c->mldsa_priv[i];
+            if (s->pkey != NULL && s->alg_id == alg_id &&
+                CRYPTO_memcmp(s->seed, seed, BJ_MLDSA_SEED_LEN) == 0) {
+                hit_idx = i;
+            }
+        }
+        if (hit_idx < BJ_CACHE_SLOTS) {
+            bj_mldsa_priv_slot *s = &c->mldsa_priv[hit_idx];
+            s->tick = ++c->clock;
+            *out_pkey = s->pkey;
+            if (out_slot != NULL) *out_slot = s;
+            *out_owned = 0;
+            return 1;
+        }
+    }
+
+    EVP_PKEY *pkey = EVP_PKEY_pqdsa_new_raw_private_key(nid, seed, BJ_MLDSA_SEED_LEN);
+    if (pkey == NULL) {
+        return 0;
+    }
+    if (c != NULL) {
+        size_t victim = 0u;
+        for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+            if (c->mldsa_priv[i].pkey == NULL) {
+                victim = i;
+                break;
+            }
+            if (c->mldsa_priv[i].tick < c->mldsa_priv[victim].tick) {
+                victim = i;
+            }
+        }
+        bj_clear_mldsa_priv_slot(&c->mldsa_priv[victim]);
+        bj_mldsa_priv_slot *s = &c->mldsa_priv[victim];
+        s->pkey = pkey;
+        s->alg_id = alg_id;
+        memcpy(s->seed, seed, BJ_MLDSA_SEED_LEN);
+        s->pk_copy = NULL;
+        s->pk_len = 0u;
+        s->tick = ++c->clock;
+        *out_pkey = pkey;
+        if (out_slot != NULL) *out_slot = s;
+        *out_owned = 0;
+        return 1;
+    }
+
+    *out_pkey = pkey;
+    *out_owned = 1;
+    return 1;
+}
+
+static int bj_get_mldsa_public(
+    uint32_t alg_id,
+    int nid,
+    const uint8_t *pk,
+    size_t pk_len,
+    EVP_PKEY **out_pkey,
+    int *out_owned
+) {
+    *out_pkey = NULL;
+    *out_owned = 0;
+
+    bj_tls_cache *c = (pk != NULL && pk_len > 0u && pk_len <= BJ_MLDSA_MAX_PUB)
+        ? bj_tls_get()
+        : NULL;
+    if (c != NULL) {
+        for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+            bj_mldsa_pub_slot *s = &c->mldsa_pub[i];
+            if (s->pkey != NULL && s->alg_id == alg_id && s->pk_len == pk_len &&
+                CRYPTO_memcmp(s->pk_blob, pk, pk_len) == 0) {
+                s->tick = ++c->clock;
+                *out_pkey = s->pkey;
+                *out_owned = 0;
+                return 1;
+            }
+        }
+    }
+
+    EVP_PKEY *pkey = EVP_PKEY_pqdsa_new_raw_public_key(nid, pk, pk_len);
+    if (pkey == NULL) {
+        return 0;
+    }
+    if (c != NULL) {
+        uint8_t *blob = (uint8_t *)OPENSSL_malloc(pk_len);
+        if (blob != NULL) {
+            memcpy(blob, pk, pk_len);
+            size_t victim = 0u;
+            for (size_t i = 0u; i < BJ_CACHE_SLOTS; i++) {
+                if (c->mldsa_pub[i].pkey == NULL) {
+                    victim = i;
+                    break;
+                }
+                if (c->mldsa_pub[i].tick < c->mldsa_pub[victim].tick) {
+                    victim = i;
+                }
+            }
+            bj_clear_mldsa_pub_slot(&c->mldsa_pub[victim]);
+            bj_mldsa_pub_slot *s = &c->mldsa_pub[victim];
+            s->pkey = pkey;
+            s->alg_id = alg_id;
+            s->pk_blob = blob;
+            s->pk_len = pk_len;
+            s->tick = ++c->clock;
+            *out_pkey = pkey;
+            *out_owned = 0;
+            return 1;
+        }
+    }
+
+    *out_pkey = pkey;
+    *out_owned = 1;
+    return 1;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -900,9 +1681,7 @@ int32_t blood_jose_ed25519_public(
         ERR_clear_error();
         return BJ_ERR_INVALID_INPUT;
     }
-    uint8_t priv[ED25519_PRIVATE_KEY_LEN];
-    ED25519_keypair_from_seed(out_pub, priv, seed);
-    OPENSSL_cleanse(priv, sizeof(priv));
+    bj_get_ed25519_keypair(seed, out_pub, NULL);
     ERR_clear_error();
     return BJ_OK;
 }
@@ -920,12 +1699,10 @@ int32_t blood_jose_ed25519_sign(
         ERR_clear_error();
         return BJ_ERR_INVALID_INPUT;
     }
-    uint8_t pub[ED25519_PUBLIC_KEY_LEN];
     uint8_t priv[ED25519_PRIVATE_KEY_LEN];
-    ED25519_keypair_from_seed(pub, priv, seed);
+    bj_get_ed25519_keypair(seed, NULL, priv);
     int ok = ED25519_sign(out_sig, nonnull_ptr(msg, msg_len), msg_len, priv);
     OPENSSL_cleanse(priv, sizeof(priv));
-    OPENSSL_cleanse(pub, sizeof(pub));
     if (ok != 1) {
         cleanse_opt(out_sig, out_sig_len);
         ERR_clear_error();
@@ -1060,6 +1837,79 @@ done:
     return rc;
 }
 
+int32_t blood_jose_ec_public(
+    uint32_t curve,
+    const uint8_t *priv_d, size_t priv_d_len,
+    uint8_t *out_x, size_t out_x_len,
+    uint8_t *out_y, size_t out_y_len
+) {
+    ERR_clear_error();
+    int nid = 0;
+    size_t expected_len = 0u;
+    if (!select_ec_curve(curve, &nid, &expected_len) ||
+        out_x == NULL || out_x_len != expected_len ||
+        out_y == NULL || out_y_len != expected_len) {
+        cleanse_opt(out_x, out_x_len);
+        cleanse_opt(out_y, out_y_len);
+        ERR_clear_error();
+        return BJ_ERR_INVALID_INPUT;
+    }
+    EC_KEY *key = NULL;
+    size_t coord_len = 0u;
+    bj_ec_priv_slot *slot = NULL;
+    int owned = 0;
+    if (!bj_get_ec_private(curve, priv_d, priv_d_len, &key, &coord_len, &slot, &owned)) {
+        cleanse_opt(out_x, out_x_len);
+        cleanse_opt(out_y, out_y_len);
+        ERR_clear_error();
+        return BJ_ERR_INVALID_INPUT;
+    }
+
+    if (slot != NULL && slot->has_pub) {
+        memcpy(out_x, slot->pub_x, coord_len);
+        memcpy(out_y, slot->pub_y, coord_len);
+        ERR_clear_error();
+        return BJ_OK;
+    }
+
+    const EC_GROUP *group = EC_KEY_get0_group(key);
+    const BIGNUM *bd = EC_KEY_get0_private_key(key);
+    EC_POINT *pub = group != NULL ? EC_POINT_new(group) : NULL;
+    BN_CTX *ctx = BN_CTX_new();
+    BIGNUM *bx = BN_new();
+    BIGNUM *by = BN_new();
+    int32_t rc = BJ_ERR_BACKEND;
+
+    if (group == NULL || bd == NULL || pub == NULL || ctx == NULL ||
+        bx == NULL || by == NULL ||
+        EC_POINT_mul(group, pub, bd, NULL, NULL, ctx) != 1 ||
+        EC_POINT_get_affine_coordinates_GFp(group, pub, bx, by, ctx) != 1 ||
+        BN_bn2bin_padded(out_x, coord_len, bx) != 1 ||
+        BN_bn2bin_padded(out_y, coord_len, by) != 1) {
+        goto done;
+    }
+
+    if (slot != NULL) {
+        memcpy(slot->pub_x, out_x, coord_len);
+        memcpy(slot->pub_y, out_y, coord_len);
+        slot->has_pub = 1;
+    }
+    rc = BJ_OK;
+
+done:
+    BN_clear_free(bx);
+    BN_clear_free(by);
+    BN_CTX_free(ctx);
+    EC_POINT_free(pub);
+    if (owned) EC_KEY_free(key);
+    if (rc != BJ_OK) {
+        cleanse_opt(out_x, out_x_len);
+        cleanse_opt(out_y, out_y_len);
+    }
+    ERR_clear_error();
+    return rc;
+}
+
 int32_t blood_jose_ec_sign(
     uint32_t curve,
     const uint8_t *priv_d, size_t priv_d_len,
@@ -1070,11 +1920,14 @@ int32_t blood_jose_ec_sign(
     ERR_clear_error();
     size_t digest_len = 0u;
     const EVP_MD *md = select_md(hash_alg, 0, &digest_len, NULL);
+    EC_KEY *key = NULL;
     size_t coord_len = 0u;
-    EC_KEY *key = md != NULL ? build_ec_private(curve, priv_d, priv_d_len, &coord_len) : NULL;
-    if (md == NULL || key == NULL || !valid_buf(msg, msg_len) ||
+    int owned = 0;
+    if (md == NULL ||
+        !bj_get_ec_private(curve, priv_d, priv_d_len, &key, &coord_len, NULL, &owned) ||
+        !valid_buf(msg, msg_len) ||
         out_sig == NULL || out_sig_len != coord_len * 2u) {
-        EC_KEY_free(key);
+        if (owned) EC_KEY_free(key);
         cleanse_opt(out_sig, out_sig_len);
         ERR_clear_error();
         return BJ_ERR_INVALID_INPUT;
@@ -1104,7 +1957,7 @@ int32_t blood_jose_ec_sign(
 done:
     OPENSSL_cleanse(digest, sizeof(digest));
     ECDSA_SIG_free(sig);
-    EC_KEY_free(key);
+    if (owned) EC_KEY_free(key);
     if (rc != BJ_OK) {
         cleanse_opt(out_sig, out_sig_len);
     }
@@ -1123,13 +1976,14 @@ int32_t blood_jose_ec_verify(
     ERR_clear_error();
     size_t digest_len = 0u;
     const EVP_MD *md = select_md(hash_alg, 0, &digest_len, NULL);
+    EC_KEY *key = NULL;
     size_t coord_len = 0u;
-    EC_KEY *key = md != NULL
-        ? build_ec_public(curve, pub_x, pub_x_len, pub_y, pub_y_len, &coord_len)
-        : NULL;
-    if (md == NULL || key == NULL || !valid_buf(msg, msg_len) ||
+    int owned = 0;
+    if (md == NULL ||
+        !bj_get_ec_public(curve, pub_x, pub_x_len, pub_y, pub_y_len, &key, &coord_len, &owned) ||
+        !valid_buf(msg, msg_len) ||
         sig == NULL || sig_len != coord_len * 2u) {
-        EC_KEY_free(key);
+        if (owned) EC_KEY_free(key);
         ERR_clear_error();
         return 0;
     }
@@ -1162,7 +2016,7 @@ done:
     BN_free(r);
     BN_free(s);
     ECDSA_SIG_free(ec_sig);
-    EC_KEY_free(key);
+    if (owned) EC_KEY_free(key);
     ERR_clear_error();
     return ok;
 }
@@ -1175,16 +2029,18 @@ int32_t blood_jose_ec_ecdh(
     uint8_t *out_shared, size_t out_shared_len
 ) {
     ERR_clear_error();
+    EC_KEY *priv_key = NULL;
+    EC_KEY *peer_key = NULL;
     size_t coord_len = 0u;
     size_t peer_coord_len = 0u;
-    EC_KEY *priv_key = build_ec_private(curve, priv_d, priv_d_len, &coord_len);
-    EC_KEY *peer_key = priv_key != NULL
-        ? build_ec_public(curve, peer_x, peer_x_len, peer_y, peer_y_len, &peer_coord_len)
-        : NULL;
-    if (priv_key == NULL || peer_key == NULL || coord_len != peer_coord_len ||
+    int priv_owned = 0;
+    int peer_owned = 0;
+    if (!bj_get_ec_private(curve, priv_d, priv_d_len, &priv_key, &coord_len, NULL, &priv_owned) ||
+        !bj_get_ec_public(curve, peer_x, peer_x_len, peer_y, peer_y_len, &peer_key, &peer_coord_len, &peer_owned) ||
+        coord_len != peer_coord_len ||
         out_shared == NULL || out_shared_len != coord_len) {
-        EC_KEY_free(priv_key);
-        EC_KEY_free(peer_key);
+        if (priv_owned) EC_KEY_free(priv_key);
+        if (peer_owned) EC_KEY_free(peer_key);
         cleanse_opt(out_shared, out_shared_len);
         ERR_clear_error();
         return BJ_ERR_INVALID_INPUT;
@@ -1194,8 +2050,8 @@ int32_t blood_jose_ec_ecdh(
         out_shared, out_shared_len,
         EC_KEY_get0_public_key(peer_key), priv_key, NULL
     );
-    EC_KEY_free(priv_key);
-    EC_KEY_free(peer_key);
+    if (priv_owned) EC_KEY_free(priv_key);
+    if (peer_owned) EC_KEY_free(peer_key);
     if (written != (int)coord_len) {
         cleanse_opt(out_shared, out_shared_len);
         ERR_clear_error();
@@ -1319,16 +2175,18 @@ int32_t blood_jose_rsa_sign(
         return BJ_ERR_INVALID_INPUT;
     }
 
-    RSA *rsa = build_rsa_private(n, n_len, e, e_len, d, d_len,
-                                 p, p_len, q, q_len, dp, dp_len, dq, dq_len, qi, qi_len);
-    if (rsa == NULL) {
+    RSA *rsa = NULL;
+    int owned = 0;
+    if (!bj_get_rsa_private(n, n_len, e, e_len, d, d_len,
+                            p, p_len, q, q_len, dp, dp_len, dq, dq_len, qi, qi_len,
+                            &rsa, NULL, &owned)) {
         cleanse_opt(out_sig, out_sig_cap);
         ERR_clear_error();
         return BJ_ERR_INVALID_INPUT;
     }
     size_t k = (size_t)RSA_size(rsa);
     if (out_sig_cap < k) {
-        RSA_free(rsa);
+        if (owned) RSA_free(rsa);
         cleanse_opt(out_sig, out_sig_cap);
         ERR_clear_error();
         return BJ_ERR_INVALID_INPUT;
@@ -1360,7 +2218,7 @@ int32_t blood_jose_rsa_sign(
 
 done:
     OPENSSL_cleanse(digest, sizeof(digest));
-    RSA_free(rsa);
+    if (owned) RSA_free(rsa);
     if (rc != BJ_OK) {
         cleanse_opt(out_sig, out_sig_cap);
         *out_sig_len = 0u;
@@ -1387,9 +2245,11 @@ int32_t blood_jose_rsa_verify(
         return 0;
     }
 
-    RSA *rsa = build_rsa_public(n, n_len, e, e_len);
-    if (rsa == NULL || sig_len != (size_t)RSA_size(rsa)) {
-        RSA_free(rsa);
+    RSA *rsa = NULL;
+    int owned = 0;
+    if (!bj_get_rsa_public(n, n_len, e, e_len, &rsa, NULL, &owned) ||
+        sig_len != (size_t)RSA_size(rsa)) {
+        if (owned) RSA_free(rsa);
         ERR_clear_error();
         return 0;
     }
@@ -1408,7 +2268,7 @@ int32_t blood_jose_rsa_verify(
 
 done:
     OPENSSL_cleanse(digest, sizeof(digest));
-    RSA_free(rsa);
+    if (owned) RSA_free(rsa);
     ERR_clear_error();
     return ok;
 }
@@ -1434,28 +2294,28 @@ int32_t blood_jose_rsa_oaep_encrypt(
         return BJ_ERR_INVALID_INPUT;
     }
 
-    RSA *rsa = build_rsa_public(n, n_len, e, e_len);
-    if (rsa == NULL) {
+    RSA *rsa = NULL;
+    EVP_PKEY *pkey = NULL;
+    int owned = 0;
+    if (!bj_get_rsa_public(n, n_len, e, e_len, &rsa, &pkey, &owned)) {
         cleanse_opt(out_ct, out_ct_cap);
         ERR_clear_error();
         return BJ_ERR_INVALID_INPUT;
     }
     size_t k = (size_t)RSA_size(rsa);
     if (k < 2u * digest_len + 2u || plain_len > k - 2u * digest_len - 2u || out_ct_cap < k) {
-        RSA_free(rsa);
+        if (owned) {
+            EVP_PKEY_free(pkey);
+            RSA_free(rsa);
+        }
         cleanse_opt(out_ct, out_ct_cap);
         ERR_clear_error();
         return BJ_ERR_INVALID_INPUT;
     }
 
-    EVP_PKEY *pkey = EVP_PKEY_new();
-    EVP_PKEY_CTX *ctx = NULL;
+    EVP_PKEY_CTX *ctx = new_oaep_ctx(pkey, md, 1);
     int32_t rc = BJ_ERR_BACKEND;
 
-    if (pkey == NULL || EVP_PKEY_set1_RSA(pkey, rsa) != 1) {
-        goto done;
-    }
-    ctx = new_oaep_ctx(pkey, md, 1);
     if (ctx == NULL) {
         goto done;
     }
@@ -1470,8 +2330,10 @@ int32_t blood_jose_rsa_oaep_encrypt(
 
 done:
     EVP_PKEY_CTX_free(ctx);
-    EVP_PKEY_free(pkey);
-    RSA_free(rsa);
+    if (owned) {
+        EVP_PKEY_free(pkey);
+        RSA_free(rsa);
+    }
     if (rc != BJ_OK) {
         cleanse_opt(out_ct, out_ct_cap);
         *out_ct_len = 0u;
@@ -1506,16 +2368,22 @@ int32_t blood_jose_rsa_oaep_decrypt(
         return BJ_ERR_INVALID_INPUT;
     }
 
-    RSA *rsa = build_rsa_private(n, n_len, e, e_len, d, d_len,
-                                 p, p_len, q, q_len, dp, dp_len, dq, dq_len, qi, qi_len);
-    if (rsa == NULL) {
+    RSA *rsa = NULL;
+    EVP_PKEY *pkey = NULL;
+    int owned = 0;
+    if (!bj_get_rsa_private(n, n_len, e, e_len, d, d_len,
+                            p, p_len, q, q_len, dp, dp_len, dq, dq_len, qi, qi_len,
+                            &rsa, &pkey, &owned)) {
         cleanse_opt(out_pt, out_pt_cap);
         ERR_clear_error();
         return BJ_ERR_INVALID_INPUT;
     }
     size_t k = (size_t)RSA_size(rsa);
     if (k > BJ_RSA_MAX_BYTES || k < 2u * digest_len + 2u || ct_len != k) {
-        RSA_free(rsa);
+        if (owned) {
+            EVP_PKEY_free(pkey);
+            RSA_free(rsa);
+        }
         cleanse_opt(out_pt, out_pt_cap);
         ERR_clear_error();
         return BJ_ERR_INVALID_INPUT;
@@ -1523,14 +2391,9 @@ int32_t blood_jose_rsa_oaep_decrypt(
 
     uint8_t tmp[BJ_RSA_MAX_BYTES];
     memset(tmp, 0, sizeof(tmp));
-    EVP_PKEY *pkey = EVP_PKEY_new();
-    EVP_PKEY_CTX *ctx = NULL;
+    EVP_PKEY_CTX *ctx = new_oaep_ctx(pkey, md, 0);
     int32_t rc = BJ_ERR_BACKEND;
 
-    if (pkey == NULL || EVP_PKEY_set1_RSA(pkey, rsa) != 1) {
-        goto done;
-    }
-    ctx = new_oaep_ctx(pkey, md, 0);
     if (ctx == NULL) {
         goto done;
     }
@@ -1552,8 +2415,10 @@ int32_t blood_jose_rsa_oaep_decrypt(
 done:
     OPENSSL_cleanse(tmp, sizeof(tmp));
     EVP_PKEY_CTX_free(ctx);
-    EVP_PKEY_free(pkey);
-    RSA_free(rsa);
+    if (owned) {
+        EVP_PKEY_free(pkey);
+        RSA_free(rsa);
+    }
     if (rc != BJ_OK) {
         cleanse_opt(out_pt, out_pt_cap);
         *out_pt_len = 0u;
@@ -1604,20 +2469,36 @@ int32_t blood_jose_mldsa_public(
         return BJ_ERR_INVALID_INPUT;
     }
 
-    EVP_PKEY *pkey = EVP_PKEY_pqdsa_new_raw_private_key(nid, seed, seed_len);
+    EVP_PKEY *pkey = NULL;
+    bj_mldsa_priv_slot *slot = NULL;
+    int owned = 0;
     int32_t rc = BJ_ERR_BACKEND;
-    if (pkey == NULL) {
+    if (!bj_get_mldsa_private(alg_id, nid, seed, &pkey, &slot, &owned)) {
+        goto done;
+    }
+    if (slot != NULL && slot->pk_copy != NULL && slot->pk_len == expected_pk_len) {
+        memcpy(out_pk, slot->pk_copy, expected_pk_len);
+        *out_pk_len = (uint64_t)expected_pk_len;
+        rc = BJ_OK;
         goto done;
     }
     size_t written = expected_pk_len;
     if (EVP_PKEY_get_raw_public_key(pkey, out_pk, &written) != 1 || written != expected_pk_len) {
         goto done;
     }
+    if (slot != NULL) {
+        uint8_t *copy = (uint8_t *)OPENSSL_malloc(expected_pk_len);
+        if (copy != NULL) {
+            memcpy(copy, out_pk, expected_pk_len);
+            slot->pk_copy = copy;
+            slot->pk_len = expected_pk_len;
+        }
+    }
     *out_pk_len = (uint64_t)written;
     rc = BJ_OK;
 
 done:
-    EVP_PKEY_free(pkey);
+    if (owned) EVP_PKEY_free(pkey);
     if (rc != BJ_OK) {
         cleanse_opt(out_pk, out_pk_cap);
         *out_pk_len = 0u;
@@ -1647,22 +2528,20 @@ int32_t blood_jose_mldsa_sign(
         return BJ_ERR_INVALID_INPUT;
     }
 
-    EVP_PKEY *pkey = EVP_PKEY_pqdsa_new_raw_private_key(nid, seed, seed_len);
-    EVP_MD_CTX *ctx = NULL;
+    EVP_PKEY *pkey = NULL;
+    int owned = 0;
+    EVP_MD_CTX ctx;
+    EVP_MD_CTX_init(&ctx);
     int32_t rc = BJ_ERR_BACKEND;
 
-    if (pkey == NULL) {
+    if (!bj_get_mldsa_private(alg_id, nid, seed, &pkey, NULL, &owned)) {
         goto done;
     }
-    ctx = EVP_MD_CTX_new();
-    if (ctx == NULL) {
-        goto done;
-    }
-    if (EVP_DigestSignInit(ctx, NULL, NULL, NULL, pkey) != 1) {
+    if (EVP_DigestSignInit(&ctx, NULL, NULL, NULL, pkey) != 1) {
         goto done;
     }
     size_t written = expected_sig_len;
-    if (EVP_DigestSign(ctx, out_sig, &written, nonnull_ptr(msg, msg_len), msg_len) != 1 ||
+    if (EVP_DigestSign(&ctx, out_sig, &written, nonnull_ptr(msg, msg_len), msg_len) != 1 ||
         written != expected_sig_len) {
         goto done;
     }
@@ -1670,8 +2549,8 @@ int32_t blood_jose_mldsa_sign(
     rc = BJ_OK;
 
 done:
-    EVP_MD_CTX_free(ctx);
-    EVP_PKEY_free(pkey);
+    EVP_MD_CTX_cleanup(&ctx);
+    if (owned) EVP_PKEY_free(pkey);
     if (rc != BJ_OK) {
         cleanse_opt(out_sig, out_sig_cap);
         *out_sig_len = 0u;
@@ -1696,27 +2575,25 @@ int32_t blood_jose_mldsa_verify(
         return 0;
     }
 
-    EVP_PKEY *pkey = EVP_PKEY_pqdsa_new_raw_public_key(nid, pk, pk_len);
-    EVP_MD_CTX *ctx = NULL;
+    EVP_PKEY *pkey = NULL;
+    int owned = 0;
+    EVP_MD_CTX ctx;
+    EVP_MD_CTX_init(&ctx);
     int32_t ok = 0;
 
-    if (pkey == NULL) {
+    if (!bj_get_mldsa_public(alg_id, nid, pk, pk_len, &pkey, &owned)) {
         goto done;
     }
-    ctx = EVP_MD_CTX_new();
-    if (ctx == NULL) {
+    if (EVP_DigestVerifyInit(&ctx, NULL, NULL, NULL, pkey) != 1) {
         goto done;
     }
-    if (EVP_DigestVerifyInit(ctx, NULL, NULL, NULL, pkey) != 1) {
-        goto done;
-    }
-    if (EVP_DigestVerify(ctx, sig, sig_len, nonnull_ptr(msg, msg_len), msg_len) == 1) {
+    if (EVP_DigestVerify(&ctx, sig, sig_len, nonnull_ptr(msg, msg_len), msg_len) == 1) {
         ok = 1;
     }
 
 done:
-    EVP_MD_CTX_free(ctx);
-    EVP_PKEY_free(pkey);
+    EVP_MD_CTX_cleanup(&ctx);
+    if (owned) EVP_PKEY_free(pkey);
     ERR_clear_error();
     return ok;
 }

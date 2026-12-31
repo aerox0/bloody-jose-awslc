@@ -1205,3 +1205,116 @@ test "awslc_mldsa_all_variants_and_pure_interop" {
         }
     }
 }
+
+test "ec_public_and_tls_key_cache_lru_and_tamper_isolation" {
+    provide { Sys, std.sys.Random.Live, std.sys.Clock.Live } {
+        // 1. ec_public parity across P-256 / P-384 / P-521 + repeat hit + invalid scalar rejection.
+        let curves: [bloody_jose.EcCurve] = [.P256, .P384, .P521]
+        let ci: u64 = 0u64
+        while ci < curves.len() {
+            let crv: bloody_jose.EcCurve = curves[ci]
+            let kp: bloody_jose.EcRawKeyPair = provide { Live } {
+                bloody_jose.JoseCrypto.ec_generate(crv)?
+            }
+            let (x1, y1) = provide { Live } {
+                bloody_jose.JoseCrypto.ec_public(crv, kp.priv_d.view_of())?
+            }
+            let (x2, y2) = provide { Live } {
+                bloody_jose.JoseCrypto.ec_public(crv, kp.priv_d.view_of())?
+            }
+            assert x1 == kp.pub_x && y1 == kp.pub_y
+            assert x2 == kp.pub_x && y2 == kp.pub_y
+
+            // Flipping 1 byte of cached priv_d must produce a different public key (no cache aliasing).
+            let flipped_d: Vec<u8> = kp.priv_d.clone()
+            flipped_d[flipped_d.len() - 1u64] = flipped_d[flipped_d.len() - 1u64] ^ 0x01u8
+            let (fx, fy) = provide { Live } {
+                bloody_jose.JoseCrypto.ec_public(crv, flipped_d.view_of())?
+            }
+            assert fx != kp.pub_x || fy != kp.pub_y
+
+            // Zero scalar must fail closed.
+            let zeros: Vec<u8> = std.Vec.zeroed_u8(crv.coord_len())
+            let zero_failed: bool = provide { Live } {
+                match try bloody_jose.JoseCrypto.ec_public(crv, zeros.view_of()) {
+                    .Ok(_) => false,
+                    .Err(_) => true,
+                }
+            }
+            assert zero_failed
+            ci += 1u64
+        }
+
+        // 2. LRU eviction (> 4 slots) across EC, Ed25519, ML-DSA, and RSA keys + 1-byte tamper checks.
+        let msg: Vec<u8> = std.bytes.of_str("tls-cache-lru-isolation-check")
+        let ki: u64 = 0u64
+        while ki < 6u64 {
+            let ec_kp: bloody_jose.EcRawKeyPair = provide { Live } {
+                bloody_jose.JoseCrypto.ec_generate(.P256)?
+            }
+            let ec_sig: Vec<u8> = provide { Live } {
+                bloody_jose.JoseCrypto.ec_sign(.P256, ec_kp.priv_d.view_of(), .Sha256, msg.view_of())?
+            }
+            let ec_sig2: Vec<u8> = provide { Live } {
+                bloody_jose.JoseCrypto.ec_sign(.P256, ec_kp.priv_d.view_of(), .Sha256, msg.view_of())?
+            }
+            provide { Live } {
+                assert bloody_jose.JoseCrypto.ec_verify(.P256, ec_kp.pub_x.view_of(), ec_kp.pub_y.view_of(), .Sha256, msg.view_of(), ec_sig.view_of())
+                assert bloody_jose.JoseCrypto.ec_verify(.P256, ec_kp.pub_x.view_of(), ec_kp.pub_y.view_of(), .Sha256, msg.view_of(), ec_sig2.view_of())
+                let bad_x: Vec<u8> = ec_kp.pub_x.clone()
+                bad_x[0u64] = bad_x[0u64] ^ 0x01u8
+                assert !bloody_jose.JoseCrypto.ec_verify(.P256, bad_x.view_of(), ec_kp.pub_y.view_of(), .Sha256, msg.view_of(), ec_sig.view_of())
+            }
+
+            let seed: [u8; 32] = [(ki + 1u64).to_u8(); 32]
+            let ed_pub: [u8; 32] = provide { Live } { bloody_jose.JoseCrypto.ed25519_public(seed)? }
+            let ed_sig: [u8; 64] = provide { Live } { bloody_jose.JoseCrypto.ed25519_sign(seed, msg.view_of())? }
+            provide { Live } {
+                assert bloody_jose.JoseCrypto.ed25519_verify(ed_pub, msg.view_of(), ed_sig)
+                let bad_seed: [u8; 32] = seed
+                bad_seed[31u64] = bad_seed[31u64] ^ 0x01u8
+                let bad_sig: [u8; 64] = bloody_jose.JoseCrypto.ed25519_sign(bad_seed, msg.view_of())?
+                assert !bloody_jose.JoseCrypto.ed25519_verify(ed_pub, msg.view_of(), bad_sig)
+            }
+
+            let pq_pk: Vec<u8> = provide { Live } { bloody_jose.JoseCrypto.mldsa_public(.MlDsa44, seed)? }
+            let pq_sig: Vec<u8> = provide { Live } { bloody_jose.JoseCrypto.mldsa_sign(.MlDsa44, seed, msg.view_of())? }
+            provide { Live } {
+                assert bloody_jose.JoseCrypto.mldsa_verify(.MlDsa44, pq_pk.view_of(), msg.view_of(), pq_sig.view_of())
+                let bad_pq_pk: Vec<u8> = pq_pk.clone()
+                bad_pq_pk[100u64] = bad_pq_pk[100u64] ^ 0x01u8
+                assert !bloody_jose.JoseCrypto.mldsa_verify(.MlDsa44, bad_pq_pk.view_of(), msg.view_of(), pq_sig.view_of())
+            }
+            ki += 1u64
+        }
+
+        // 3. RSA private/public cache hit + eviction (> 4 keys) + 1-byte tampered private CRT rejection.
+        let r_i: u64 = 0u64
+        while r_i < 5u64 {
+            let rkp: bloody_jose.RsaRawKeyPair = provide { Live } {
+                bloody_jose.JoseCrypto.rsa_generate(2048u64)?
+            }
+            let rsig1: Vec<u8> = provide { Live } {
+                bloody_jose.JoseCrypto.rsa_sign_pkcs1(rkp.private_key.clone(), .Sha256, msg.view_of())?
+            }
+            let rsig2: Vec<u8> = provide { Live } {
+                bloody_jose.JoseCrypto.rsa_sign_pss(rkp.private_key.clone(), .Sha256, msg.view_of())?
+            }
+            provide { Live } {
+                assert bloody_jose.JoseCrypto.rsa_verify_pkcs1(rkp.public_key.clone(), .Sha256, msg.view_of(), rsig1.view_of())
+                assert bloody_jose.JoseCrypto.rsa_verify_pss(rkp.public_key.clone(), .Sha256, msg.view_of(), rsig2.view_of())
+            }
+            // Tamper 1 byte in d: must miss cache & fail RSA_check_key!
+            let bad_priv: bloody_jose.RsaRawPrivate = rkp.private_key.clone()
+            bad_priv.d[bad_priv.d.len() - 1u64] = bad_priv.d[bad_priv.d.len() - 1u64] ^ 0x02u8
+            let bad_ok: bool = provide { Live } {
+                match try bloody_jose.JoseCrypto.rsa_sign_pkcs1(bad_priv, .Sha256, msg.view_of()) {
+                    .Ok(_) => true,
+                    .Err(_) => false,
+                }
+            }
+            assert !bad_ok
+            r_i += 1u64
+        }
+    }
+}

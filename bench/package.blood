@@ -1,11 +1,11 @@
 Package {
     name: "bloody_jose_awslc_bench"
-    version: "0.2.1"
+    version: "0.3.0"
     src: "src"
     entry: "bloody_jose_awslc_bench.main"
     caps: [.Clock, .Random, .Stdio]
     deps: [
-        Dep { name: "bloody_jose", source: .Git { url: "https://github.com/aerox0/bloody-jose.git", tag: "v0.2.1" }, caps: [.Clock, .Random] }
+        Dep { name: "bloody_jose", source: .Git { url: "https://github.com/aerox0/bloody-jose.git", tag: "v0.3.0" }, caps: [.Clock, .Random] }
         Dep { name: "bloody_jose_awslc", caps: [.Clock, .Random], allow_ffi: true }
     ]
 }

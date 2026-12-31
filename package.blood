@@ -3,18 +3,18 @@
 /// Trust boundary: `ffi` compiles `jose_shim.c` and statically links pinned, symbol-prefixed
 /// `libanomaly_awslc_crypto` archives from `anomalyco/awslc` (`v5.19.0-1`), which execute as
 /// trusted native code with host process privileges. Uses zero `std.Unsafe`, restricts
-/// `ffi.symbols` to the exact 25 `blood_jose_*` entry points, and omits Argon2.
+/// `ffi.symbols` to the exact 26 `blood_jose_*` entry points, and omits Argon2.
 ///
 /// Declares `caps: [.Clock, .Random]` solely so the `bloody_jose` dependency fits under this
 /// package's capability ceiling; `bloody_jose_awslc` itself never reads clocks or `std.sys.Random`.
 Package {
     name: "bloody_jose_awslc"
-    version: "0.2.1"
+    version: "0.3.0"
     src: "src"
     caps: [.Clock, .Random]
     test_caps: [.Stdio]
     deps: [
-        Dep { name: "bloody_jose", source: .Git { url: "https://github.com/aerox0/bloody-jose.git", tag: "v0.2.1" }, caps: [.Clock, .Random] }
+        Dep { name: "bloody_jose", source: .Git { url: "https://github.com/aerox0/bloody-jose.git", tag: "v0.3.0" }, caps: [.Clock, .Random] }
     ]
     test_deps: [
         Dep { name: "crypto", source: .Blood }
@@ -35,6 +35,7 @@ Package {
             "blood_jose_x25519_public",
             "blood_jose_x25519_ecdh",
             "blood_jose_ec_generate",
+            "blood_jose_ec_public",
             "blood_jose_ec_sign",
             "blood_jose_ec_verify",
             "blood_jose_ec_ecdh",
@@ -91,7 +92,7 @@ Package {
         ]
         common: Link {
             c_sources: ["jose_shim.c"]
-            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O3"]
             libs: ["anomaly_awslc_crypto"]
         }
         linux: Link {
