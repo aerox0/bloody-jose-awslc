@@ -138,7 +138,7 @@ jobs:
           ## bloody-jose-awslc ${TAG}
 
           - **AWS-LC archives:** \`anomalyco/awslc\` \`${AWSLC_VERSION}\` (pinned, symbol-prefixed \`libanomaly_awslc_crypto\`)
-          - **Blood toolchain:** \`${BLOOD_VERSION}\` (22 \`blood_jose_*\` C11 symbols, zero \`std.Unsafe\`)
+          - **Blood toolchain:** \`${BLOOD_VERSION}\` (25 \`blood_jose_*\` C11 symbols, zero \`std.Unsafe\`)
 
           ### Install as a Blood Library
 

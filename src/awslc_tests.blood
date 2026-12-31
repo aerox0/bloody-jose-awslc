@@ -1169,11 +1169,39 @@ test "awslc_mldsa_all_variants_and_pure_interop" {
             i += 1u64
         }
 
-        // Direct shim negative bounds & error-queue hygiene.
-        let bad_pk: [u8; 4] = [0u8; 4]
+        // Direct shim negative bounds, output cleansing, & error-queue hygiene.
+        let bad_pk: [u8; 4] = [0xaau8; 4]
         let bad_len: u64 = 99u64
         assert Sys.mldsa_public(999u32, seed, mut bad_pk, mut bad_len) == BJ_ERR_INVALID_INPUT
         assert bad_len == 0u64
+        assert bad_pk[0u64] == 0u8 && bad_pk[3u64] == 0u8
+
+        let bad_sig: [u8; 8] = [0xbbu8; 8]
+        let bad_sig_len: u64 = 77u64
+        assert Sys.mldsa_sign(BJ_MLDSA_44, seed[0u64..31u64], msg.view_of(), mut bad_sig, mut bad_sig_len) == BJ_ERR_INVALID_INPUT
+        assert bad_sig_len == 0u64
+        assert bad_sig[0u64] == 0u8 && bad_sig[7u64] == 0u8
+
+        let bad_sig2: [u8; 8] = [0xccu8; 8]
+        bad_sig_len = 88u64
+        assert Sys.mldsa_sign(BJ_MLDSA_44, seed, msg.view_of(), mut bad_sig2, mut bad_sig_len) == BJ_ERR_INVALID_INPUT
+        assert bad_sig_len == 0u64
+        assert bad_sig2[0u64] == 0u8 && bad_sig2[7u64] == 0u8
+
         assert Sys.mldsa_verify(999u32, seed, msg.view_of(), seed) == 0i32
+        assert Sys.mldsa_verify(BJ_MLDSA_44, seed, msg.view_of(), seed) == 0i32
+
+        // Subsequent valid call must succeed cleanly (verifies ERR_clear_error() hygiene).
+        let pk_after: Vec<u8> = provide { Live } {
+            bloody_jose.JoseCrypto.mldsa_public(.MlDsa44, seed)?
+        }
+        let sig_after: Vec<u8> = provide { Live } {
+            bloody_jose.JoseCrypto.mldsa_sign(.MlDsa44, seed, msg.view_of())?
+        }
+        provide { Live } {
+            assert bloody_jose.JoseCrypto.mldsa_verify(.MlDsa44, pk_after.view_of(), msg.view_of(), sig_after.view_of())
+            // Cross-variant mismatch must fail closed.
+            assert !bloody_jose.JoseCrypto.mldsa_verify(.MlDsa65, pk_after.view_of(), msg.view_of(), sig_after.view_of())
+        }
     }
 }
