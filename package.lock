@@ -1,0 +1,23 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "bloody_jose"
+      url: "https://github.com/aerox0/bloody-jose.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "3e690521a8f9647cdb9e1d0115c3792e75ac2342"
+      hash: "blake3:56374858ad999f50de2c9fce3041be47453be44574630b26cff534d83a9c03da"
+      deps: ["crypto"]
+      caps: [.Clock, .Random]
+    }
+    LockedDep {
+      name: "crypto"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:af00622aba5fb0bfcf51ee42ca4ca2c5e69a596cde2d53a7b727f53084a3a581"
+      path: "pkg/crypto"
+    }
+  ]
+}

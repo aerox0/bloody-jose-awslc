@@ -1,0 +1,1079 @@
+namespace bloody_jose_awslc
+
+priv fn test_hex_vec(hex: str) -> Vec<u8> fails { bloody_jose.JoseError } {
+    try {
+        std.enc.hex_decode_vec(hex)?
+    } catch {
+        _ => fail bloody_jose.JoseError.new(.Generic, "invalid test hex"),
+    }
+}
+
+priv fn test_hex_12(hex: str) -> [u8; 12] fails { bloody_jose.JoseError } {
+    let bytes: Vec<u8> = test_hex_vec(hex)?
+    assert bytes.len() == 12u64
+    let out: [u8; 12] = [0u8; 12]
+    let i: u64 = 0u64
+    while i < 12u64 {
+        out[i] = bytes[i]
+        i += 1u64
+    }
+    out
+}
+
+priv fn test_hex_16(hex: str) -> [u8; 16] fails { bloody_jose.JoseError } {
+    let bytes: Vec<u8> = test_hex_vec(hex)?
+    assert bytes.len() == 16u64
+    let out: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < 16u64 {
+        out[i] = bytes[i]
+        i += 1u64
+    }
+    out
+}
+
+priv fn test_hex_32(hex: str) -> [u8; 32] fails { bloody_jose.JoseError } {
+    let bytes: Vec<u8> = test_hex_vec(hex)?
+    assert bytes.len() == 32u64
+    let out: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        out[i] = bytes[i]
+        i += 1u64
+    }
+    out
+}
+
+priv fn test_hex_64(hex: str) -> [u8; 64] fails { bloody_jose.JoseError } {
+    let bytes: Vec<u8> = test_hex_vec(hex)?
+    assert bytes.len() == 64u64
+    let out: [u8; 64] = [0u8; 64]
+    let i: u64 = 0u64
+    while i < 64u64 {
+        out[i] = bytes[i]
+        i += 1u64
+    }
+    out
+}
+
+priv fn test_hex_parts(parts: [str]) -> Vec<u8> fails { bloody_jose.JoseError } {
+    let out: str = ""
+    for p in parts {
+        out.push(p)
+    }
+    test_hex_vec(out)?
+}
+
+priv fn is_all_zero(buf: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < buf.len() {
+        if buf[i] != 0u8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn test_rsa_2048_keypair() -> bloody_jose.RsaRawKeyPair fails { bloody_jose.JoseError } {
+    let n: Vec<u8> = test_hex_parts([
+        "b8537a435ca6ef9fec9592cc180a5bf747b2c9c3f0145365c220edd728f76065",
+        "be9f91b7021a6936128af42742feb358786c732fb7ba1a8c66bd1828062aeb3f",
+        "284c460bfd368f0e32ef26f21617167a866fb831ca2330bdd3a6727803409708",
+        "86cd5dea2093ac07d715e89ac6c9aea400037a9b1f084021fd39c25f45299a1c",
+        "23b58c6b5d36c6f7894a1931d24beb090715c5bdbb5d222bee0d195271663af0",
+        "67f70ba32e40577c33f441fa285a0bf09b62a941d99218c520aff32a2fef1f66",
+        "08e38238b3832bc207e140ede5c85da5cb8a3e4cbee5241c6902af63ac16f2fb",
+        "86cfa530c6bcac5b086bc1edddc9a2dd6c5fe2356640634643a8e3c400f89cdb",
+    ])?
+    let e: Vec<u8> = test_hex_vec("010001")?
+    let d: Vec<u8> = test_hex_parts([
+        "210f07bc911f7796ad2dde58306f9b32ec6f0a74d3d83164ecbe4f29e9b5045a",
+        "fb274f510d55834d2962368bdc1e263855d0cd8fdf59c76d2af7fb1f228c0c09",
+        "15c72840fa3710cd31216750bfd98034956bf0132df7c5c425f3925027f52ba1",
+        "61dbef5e105dabdaf41e7fcb529fd56ca07bff3f56ff79d11ec37f32eb0a9d12",
+        "e4f8d09bcc8c543ae02f45bcdc0c303e6c53e3c5ccb5f0408f7f6acea861843d",
+        "947fab158136aa617a81888ab1317467137feb29de1d6df7299d75b21276157f",
+        "c880316cf9b85c837630d5d1211739640e745ed82ba8d55c63910e38a92d25d6",
+        "89d6abf63f16ee779260117bf5595d0dd2ee35717c12c2320bbf612200039521",
+    ])?
+    let p: Vec<u8> = test_hex_parts([
+        "df9718e0012e177dbf81c3b015c67d4adf5264eed3d024fe0237989b9a268ea8",
+        "6c034ce28e21ec074a9d3e72316ff30a42d8a02e5e52c88fc329e1ee9d89042b",
+        "7415cea3ee427bc2ee21b541259faa61d1faeaf1a38c222683a89cbd8a143716",
+        "a31f4d4919e8c84dc314acbe19e798b4dbe54d35ce9c8aebab0c59ea8fba6ce3",
+    ])?
+    let q: Vec<u8> = test_hex_parts([
+        "d30b61a0c4020c24f7f3da0e4edbd83b983a34e828974aa93e7794e175b7034a",
+        "1a3e1124488f6c1b608a642f5eb6bfcf0b27d66bbfbd06518394ce346190aa3c",
+        "eef8f533372cf32b578263409280337a2a9945c0e50cee2867a69c9bc75e034b",
+        "9107a4286ce669d001f61418d5ab89acdaf7113cb7905e3d1b854d50a3de49a9",
+    ])?
+    let dp: Vec<u8> = test_hex_parts([
+        "c4bf4bd749928a7f4fb65b4126582c46672f34bbe7cd1fd018995d8386e8e8dd",
+        "9176720065fbb99b4cf003542ee688e1fda26b8981dcacb9bc8dad4ef076f221",
+        "5e9c15e2b0b4f5fcb8d9168b061572b37337ade805f738d1d546d8edfc83ff59",
+        "bf1ebb3e593b3a8f1adba589fe778a2b93d839d1e04666042cd6c8849c06faeb",
+    ])?
+    let dq: Vec<u8> = test_hex_parts([
+        "72f80249483e2d4b7e60336c13fda3c0635f622f0eddcc688285366fd466ccbd",
+        "f3a9d840c1de8ff022198216642c7e3556486f80e7451c4a0fba62d31a4b6ad2",
+        "230530dea3b2330e6b6fb68e18c10a4a0526d65f0ce88c5d2a8a134ab1c33f5c",
+        "4d37b26feb536255549c2fba8fbc11163f7ad4c314e4ead1b34a5d220f032b71",
+    ])?
+    let qi: Vec<u8> = test_hex_parts([
+        "0eaed6d1cb318066d67a21bad5a0317b2b2446db457a2e3bc5275709cf5d9836",
+        "bcfd7eb1374033ee5a6da996e052ecfada1e169a59ba1fdcbbb9a5d7633e9c58",
+        "4d19949ad6092b85f29f84192e28bd35c8d2eea7638db966c1dc0258bc39e3c4",
+        "2e9e9776033558e11c597513550ceb1dc7ebf01e03c999ed36da2e69b65664a6",
+    ])?
+    bloody_jose.RsaRawKeyPair {
+        public_key: bloody_jose.RsaRawPublic {
+            n: n.clone(),
+            e: e.clone(),
+        },
+        private_key: bloody_jose.RsaRawPrivate {
+            n: n,
+            e: e,
+            d: d,
+            p: .Some(p),
+            q: .Some(q),
+            dp: .Some(dp),
+            dq: .Some(dq),
+            qi: .Some(qi),
+        },
+    }
+}
+
+priv fn make_non_crt(priv_key: bloody_jose.RsaRawPrivate) -> bloody_jose.RsaRawPrivate {
+    bloody_jose.RsaRawPrivate {
+        n: priv_key.n.clone(),
+        e: priv_key.e.clone(),
+        d: priv_key.d.clone(),
+        p: .None,
+        q: .None,
+        dp: .None,
+        dq: .None,
+        qi: .None,
+    }
+}
+
+priv fn make_symmetric_key(bytes: Vec<u8>) -> bloody_jose.Key {
+    bloody_jose.Key {
+        material: .Symmetric { bytes: bytes.clone() },
+        kid: .None,
+        use_: .None,
+        alg: .None,
+        key_ops: .None,
+        ext: .None,
+    }
+}
+
+priv fn make_rsa_public_key(pub_raw: bloody_jose.RsaRawPublic) -> bloody_jose.Key {
+    bloody_jose.Key {
+        material: .RsaPublic { key: pub_raw.clone() },
+        kid: .None,
+        use_: .None,
+        alg: .None,
+        key_ops: .None,
+        ext: .None,
+    }
+}
+
+priv fn make_rsa_private_key(priv_raw: bloody_jose.RsaRawPrivate) -> bloody_jose.Key {
+    bloody_jose.Key {
+        material: .RsaPrivate { key: priv_raw.clone() },
+        kid: .None,
+        use_: .None,
+        alg: .None,
+        key_ops: .None,
+        ext: .None,
+    }
+}
+
+test "awslc_hmac_pbkdf2_kats_and_validation" {
+    provide { std.sys.Host, Sys, Live } {
+        let key: Vec<u8> = std.bytes.of_str("Jefe")
+        let data: Vec<u8> = std.bytes.of_str("what do ya want for nothing?")
+        assert std.enc.hex_str(bloody_jose.JoseCrypto.hmac(.Sha256, key.view_of(), data.view_of())?.view_of()) ==
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        assert std.enc.hex_str(bloody_jose.JoseCrypto.hmac(.Sha384, key.view_of(), data.view_of())?.view_of()) ==
+            "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649"
+        assert std.enc.hex_str(bloody_jose.JoseCrypto.hmac(.Sha512, key.view_of(), data.view_of())?.view_of()) ==
+            "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737"
+
+        // Empty key and empty data are valid HMAC inputs.
+        let empty: Vec<u8> = Vec.new<u8>()
+        let h_empty: Vec<u8> = bloody_jose.JoseCrypto.hmac(.Sha256, empty.view_of(), empty.view_of())?
+        assert h_empty.len() == 32u64
+        assert std.enc.hex_str(h_empty.view_of()) ==
+            "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
+
+        let pw: Vec<u8> = std.bytes.of_str("password")
+        let salt: Vec<u8> = std.bytes.of_str("salt")
+        assert std.enc.hex_str(bloody_jose.JoseCrypto.pbkdf2(.Sha256, pw.view_of(), salt.view_of(), 2u32, 48u64)?.view_of()) ==
+            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43830651afcb5c862f0b249bd031f7a675"
+        assert std.enc.hex_str(bloody_jose.JoseCrypto.pbkdf2(.Sha384, pw.view_of(), salt.view_of(), 2u32, 48u64)?.view_of()) ==
+            "54f775c6d790f21930459162fc535dbf04a939185127016a04176a0730c6f1f4fb48832ad1261baadd2cedd50814b1c8"
+        assert std.enc.hex_str(bloody_jose.JoseCrypto.pbkdf2(.Sha512, pw.view_of(), salt.view_of(), 2u32, 48u64)?.view_of()) ==
+            "e1d9c16aa681708a45f5c7c4e215ceb66e011a2e9f0040713f18aefdb866d53cf76cab2868a39b9f7840edce4fef5a82"
+
+        // SHA-1 rejected for HMAC and PBKDF2.
+        let sha1_hmac_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.hmac(.Sha1, key.view_of(), data.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .NotSupported
+                true
+            },
+        }
+        assert sha1_hmac_failed
+
+        let sha1_pbkdf2_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.pbkdf2(.Sha1, pw.view_of(), salt.view_of(), 1u32, 16u64)?
+            false
+        } catch {
+            e => {
+                assert e.code == .NotSupported
+                true
+            },
+        }
+        assert sha1_pbkdf2_failed
+
+        // Zero iterations and zero out_len rejected.
+        let iter0_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.pbkdf2(.Sha256, pw.view_of(), salt.view_of(), 0u32, 16u64)?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweInvalid
+                true
+            },
+        }
+        assert iter0_failed
+
+        let out0_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.pbkdf2(.Sha256, pw.view_of(), salt.view_of(), 1u32, 0u64)?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweInvalid
+                true
+            },
+        }
+        assert out0_failed
+    }
+}
+
+test "awslc_aes_gcm_128_192_256_and_tamper_rejection" {
+    provide { std.sys.Host, Sys, Live } {
+        let key192: Vec<u8> = test_hex_vec("feffe9928665731c6d6a8f9467308308feffe9928665731c")?
+        let iv192: [u8; 12] = test_hex_12("cafebabefacedbaddecaf888")?
+        let aad192: Vec<u8> = test_hex_vec("feedfacedeadbeeffeedfacedeadbeefabaddad2")?
+        let pt192: Vec<u8> = test_hex_parts([
+            "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72",
+            "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39",
+        ])?
+        let sealed192: (Vec<u8>, [u8; 16]) = bloody_jose.JoseCrypto.aes_gcm_seal(
+            key192.view_of(),
+            iv192,
+            aad192.view_of(),
+            pt192.view_of(),
+        )?
+        assert std.enc.hex_str(sealed192.0.view_of()) ==
+            "3980ca0b3c00e841eb06fac4872a2757859e1ceaa6efd984628593b40ca1e19c7d773d00c144c525ac619d18c84a3f4718e2448b2fe324d9ccda2710"
+        assert std.enc.hex_str(sealed192.1) == "2519498e80f1478f37ba55bd6d27618c"
+        let opened192: Vec<u8> = bloody_jose.JoseCrypto.aes_gcm_open(
+            key192.view_of(),
+            iv192,
+            aad192.view_of(),
+            sealed192.0.view_of(),
+            sealed192.1,
+        )?
+        assert bloody_jose.ct_eq_bytes(opened192.view_of(), pt192.view_of())
+
+        // Empty plaintext + empty AAD on AES-192-GCM.
+        let zero24: [u8; 24] = [0u8; 24]
+        let zero12: [u8; 12] = [0u8; 12]
+        let empty: Vec<u8> = Vec.new<u8>()
+        let empty_sealed: (Vec<u8>, [u8; 16]) = bloody_jose.JoseCrypto.aes_gcm_seal(
+            zero24,
+            zero12,
+            empty.view_of(),
+            empty.view_of(),
+        )?
+        assert empty_sealed.0.len() == 0u64
+        assert std.enc.hex_str(empty_sealed.1) == "cd33b28ac773f74ba00ed1f312572435"
+        let empty_opened: Vec<u8> = bloody_jose.JoseCrypto.aes_gcm_open(
+            zero24,
+            zero12,
+            empty.view_of(),
+            empty_sealed.0.view_of(),
+            empty_sealed.1,
+        )?
+        assert empty_opened.len() == 0u64
+
+        // AES-128-GCM and AES-256-GCM round-trips.
+        let k16: [u8; 16] = [1u8; 16]
+        let k32: [u8; 32] = [2u8; 32]
+        let msg: Vec<u8> = std.bytes.of_str("awslc gcm round-trip")
+        let s128: (Vec<u8>, [u8; 16]) = bloody_jose.JoseCrypto.aes_gcm_seal(k16, iv192, aad192.view_of(), msg.view_of())?
+        let o128: Vec<u8> = bloody_jose.JoseCrypto.aes_gcm_open(k16, iv192, aad192.view_of(), s128.0.view_of(), s128.1)?
+        assert bloody_jose.ct_eq_bytes(o128.view_of(), msg.view_of())
+        let s256: (Vec<u8>, [u8; 16]) = bloody_jose.JoseCrypto.aes_gcm_seal(k32, iv192, aad192.view_of(), msg.view_of())?
+        let o256: Vec<u8> = bloody_jose.JoseCrypto.aes_gcm_open(k32, iv192, aad192.view_of(), s256.0.view_of(), s256.1)?
+        assert bloody_jose.ct_eq_bytes(o256.view_of(), msg.view_of())
+
+        // Bad tag, bad AAD, bad key length rejected.
+        let bad_tag: [u8; 16] = sealed192.1
+        bad_tag[15u64] = bad_tag[15u64] ^ 1u8
+        let tag_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_gcm_open(
+                key192.view_of(),
+                iv192,
+                aad192.view_of(),
+                sealed192.0.view_of(),
+                bad_tag,
+            )?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweDecryptionFailed
+                true
+            },
+        }
+        assert tag_failed
+
+        let bad_aad: Vec<u8> = aad192.clone()
+        bad_aad[0u64] = bad_aad[0u64] ^ 1u8
+        let aad_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_gcm_open(
+                key192.view_of(),
+                iv192,
+                bad_aad.view_of(),
+                sealed192.0.view_of(),
+                sealed192.1,
+            )?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweDecryptionFailed
+                true
+            },
+        }
+        assert aad_failed
+
+        let bad_key: [u8; 15] = [0u8; 15]
+        let key_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_gcm_seal(bad_key, iv192, aad192.view_of(), msg.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweInvalid
+                true
+            },
+        }
+        assert key_failed
+    }
+}
+
+test "awslc_aes_cbc_hmac_128_192_256_and_raw_unpad" {
+    provide { std.sys.Host, Sys, Live } {
+        let iv: [u8; 16] = test_hex_16("000102030405060708090a0b0c0d0e0f")?
+        let aad: Vec<u8> = std.bytes.of_str("eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2Q0JDLUhTNTEyIn0")
+        let pt: Vec<u8> = std.bytes.of_str("The true sign of intelligence is not knowledge but imagination.")
+
+        let cek32: Vec<u8> = Vec.with_capacity<u8>(32u64)
+        let cek48: Vec<u8> = Vec.with_capacity<u8>(48u64)
+        let cek64: Vec<u8> = Vec.with_capacity<u8>(64u64)
+        let i: u64 = 0u64
+        while i < 64u64 {
+            if i < 32u64 { cek32.push(i.to_u8()) }
+            if i < 48u64 { cek48.push(i.to_u8()) }
+            cek64.push(i.to_u8())
+            i += 1u64
+        }
+
+        let r128: (Vec<u8>, Vec<u8>) = bloody_jose.JoseCrypto.aes_cbc_hmac_encrypt(.A128CbcHs256, cek32.view_of(), iv, aad.view_of(), pt.view_of())?
+        assert std.enc.hex_str(r128.0.view_of()) ==
+            "0a22d6d857414021950a46ff74f7434cb181686e3e3169560414f256f85e34bcfaa503d96c506542fc1a13abfc39208c7ee7994c14c76d15d22dd6a9ac8f0e1e"
+        assert std.enc.hex_str(r128.1.view_of()) == "7cbe76e2dbd982b60bc126ae1be9596c"
+        let p128: Vec<u8> = bloody_jose.JoseCrypto.aes_cbc_hmac_decrypt(.A128CbcHs256, cek32.view_of(), iv, aad.view_of(), r128.0.view_of(), r128.1.view_of())?
+        assert bloody_jose.ct_eq_bytes(p128.view_of(), pt.view_of())
+
+        let r192: (Vec<u8>, Vec<u8>) = bloody_jose.JoseCrypto.aes_cbc_hmac_encrypt(.A192CbcHs384, cek48.view_of(), iv, aad.view_of(), pt.view_of())?
+        assert std.enc.hex_str(r192.0.view_of()) ==
+            "ce957ff73dab66ec14e1e7992476b69243c52b4bb03e3fad008636de2b4b367df88b41de53dcde24a6a7a9dffbf1c4c99adaf45ca5186b2ee3464159dd516b6e"
+        assert std.enc.hex_str(r192.1.view_of()) == "31974dfba0bd3e7b409f91538a40ba0e6cef3cecc4a0391e"
+        let p192: Vec<u8> = bloody_jose.JoseCrypto.aes_cbc_hmac_decrypt(.A192CbcHs384, cek48.view_of(), iv, aad.view_of(), r192.0.view_of(), r192.1.view_of())?
+        assert bloody_jose.ct_eq_bytes(p192.view_of(), pt.view_of())
+
+        let r256: (Vec<u8>, Vec<u8>) = bloody_jose.JoseCrypto.aes_cbc_hmac_encrypt(.A256CbcHs512, cek64.view_of(), iv, aad.view_of(), pt.view_of())?
+        assert std.enc.hex_str(r256.0.view_of()) ==
+            "3fa03c13e40950f95ced1e95fd4df97df52b98f1b280dcb37c9b9f27c1d83d2cb3b0be299843412eb394bd9303ef12a4ebe8577e49245d7f5474d99991a6eda5"
+        assert std.enc.hex_str(r256.1.view_of()) == "286ac432aba94e6e31ab78f00366b9a0bf4823a0f3a9203f13fb94fdc70bb7c1"
+        let p256: Vec<u8> = bloody_jose.JoseCrypto.aes_cbc_hmac_decrypt(.A256CbcHs512, cek64.view_of(), iv, aad.view_of(), r256.0.view_of(), r256.1.view_of())?
+        assert bloody_jose.ct_eq_bytes(p256.view_of(), pt.view_of())
+
+        // Empty plaintext produces a full 16-byte PKCS#7 padding block and round-trips cleanly.
+        let empty: Vec<u8> = Vec.new<u8>()
+        let r_empty: (Vec<u8>, Vec<u8>) = bloody_jose.JoseCrypto.aes_cbc_hmac_encrypt(.A128CbcHs256, cek32.view_of(), iv, aad.view_of(), empty.view_of())?
+        assert r_empty.0.len() == 16u64
+        let p_empty: Vec<u8> = bloody_jose.JoseCrypto.aes_cbc_hmac_decrypt(.A128CbcHs256, cek32.view_of(), iv, aad.view_of(), r_empty.0.view_of(), r_empty.1.view_of())?
+        assert p_empty.len() == 0u64
+
+        // Bad MAC tag rejected before decryption.
+        let bad_tag: Vec<u8> = r256.1.clone()
+        bad_tag[0u64] = bad_tag[0u64] ^ 1u8
+        let mac_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_cbc_hmac_decrypt(.A256CbcHs512, cek64.view_of(), iv, aad.view_of(), r256.0.view_of(), bad_tag.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweDecryptionFailed
+                true
+            },
+        }
+        assert mac_failed
+
+        let bad_aad_cbc: Vec<u8> = aad.clone()
+        bad_aad_cbc[0u64] = bad_aad_cbc[0u64] ^ 1u8
+        let aad_cbc_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_cbc_hmac_decrypt(.A256CbcHs512, cek64.view_of(), iv, bad_aad_cbc.view_of(), r256.0.view_of(), r256.1.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweDecryptionFailed
+                true
+            },
+        }
+        assert aad_cbc_failed
+
+        // GCM enum rejected by CBC-HMAC methods.
+        let gcm_rejected: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_cbc_hmac_encrypt(.A128Gcm, cek32.view_of(), iv, aad.view_of(), pt.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .NotSupported
+                true
+            },
+        }
+        assert gcm_rejected
+
+        // Raw CBC decrypt without and with PKCS#7 unpadding.
+        let raw_padded: Vec<u8> = bloody_jose.JoseCrypto.aes_cbc_decrypt_raw(cek64[32u64..64u64], iv, r256.0.view_of(), false)?
+        assert raw_padded.len() == 64u64
+        assert raw_padded[63u64] == 1u8
+
+        let raw_unpadded: Vec<u8> = bloody_jose.JoseCrypto.aes_cbc_decrypt_raw(cek64[32u64..64u64], iv, r256.0.view_of(), true)?
+        assert bloody_jose.ct_eq_bytes(raw_unpadded.view_of(), pt.view_of())
+
+        let bad_pad_ct: Vec<u8> = r256.0.clone()
+        bad_pad_ct[63u64] = bad_pad_ct[63u64] ^ 0x05u8
+        let pad_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_cbc_decrypt_raw(cek64[32u64..64u64], iv, bad_pad_ct.view_of(), true)?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweDecryptionFailed
+                true
+            },
+        }
+        assert pad_failed
+    }
+}
+
+test "awslc_rfc3394_aes_kw_128_192_256" {
+    provide { std.sys.Host, Sys, Live } {
+        let cek128: Vec<u8> = test_hex_vec("00112233445566778899aabbccddeeff")?
+
+        let kek128: Vec<u8> = test_hex_vec("000102030405060708090a0b0c0d0e0f")?
+        let w128: Vec<u8> = bloody_jose.JoseCrypto.aes_kw_wrap(kek128.view_of(), cek128.view_of())?
+        assert std.enc.hex_str(w128.view_of()) == "1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5"
+        let u128: Vec<u8> = bloody_jose.JoseCrypto.aes_kw_unwrap(kek128.view_of(), w128.view_of())?
+        assert std.enc.hex_str(u128.view_of()) == "00112233445566778899aabbccddeeff"
+
+        let kek192: Vec<u8> = test_hex_vec("000102030405060708090a0b0c0d0e0f1011121314151617")?
+        let w192: Vec<u8> = bloody_jose.JoseCrypto.aes_kw_wrap(kek192.view_of(), cek128.view_of())?
+        assert std.enc.hex_str(w192.view_of()) == "96778b25ae6ca435f92b5b97c050aed2468ab8a17ad84e5d"
+        let u192: Vec<u8> = bloody_jose.JoseCrypto.aes_kw_unwrap(kek192.view_of(), w192.view_of())?
+        assert std.enc.hex_str(u192.view_of()) == "00112233445566778899aabbccddeeff"
+
+        let kek256: Vec<u8> = test_hex_vec("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
+        let w256: Vec<u8> = bloody_jose.JoseCrypto.aes_kw_wrap(kek256.view_of(), cek128.view_of())?
+        assert std.enc.hex_str(w256.view_of()) == "64e8c3f9ce0f5ba263e9777905818a2a93c8191e7d6e8ae7"
+        let u256: Vec<u8> = bloody_jose.JoseCrypto.aes_kw_unwrap(kek256.view_of(), w256.view_of())?
+        assert std.enc.hex_str(u256.view_of()) == "00112233445566778899aabbccddeeff"
+
+        let cek256: Vec<u8> = test_hex_vec("00112233445566778899aabbccddeeff000102030405060708090a0b0c0d0e0f")?
+        let w256_256: Vec<u8> = bloody_jose.JoseCrypto.aes_kw_wrap(kek256.view_of(), cek256.view_of())?
+        assert std.enc.hex_str(w256_256.view_of()) == "28c9f404c4b810f4cbccb35cfb87f8263f5786e2d80ed326cbc7f0e71a99f43bfb988b9b7a02dd21"
+        let u256_256: Vec<u8> = bloody_jose.JoseCrypto.aes_kw_unwrap(kek256.view_of(), w256_256.view_of())?
+        assert std.enc.hex_str(u256_256.view_of()) == "00112233445566778899aabbccddeeff000102030405060708090a0b0c0d0e0f"
+
+        let bad: Vec<u8> = w128.clone()
+        bad[0u64] = bad[0u64] ^ 1u8
+        let unwrap_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_kw_unwrap(kek128.view_of(), bad.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweDecryptionFailed
+                true
+            },
+        }
+        assert unwrap_failed
+
+        let bad_kek: [u8; 15] = [0u8; 15]
+        let kek_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_kw_wrap(bad_kek, cek128.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweInvalid
+                true
+            },
+        }
+        assert kek_failed
+
+        let short_cek: [u8; 8] = [0u8; 8]
+        let cek_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_kw_wrap(kek128.view_of(), short_cek)?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweInvalid
+                true
+            },
+        }
+        assert cek_failed
+    }
+}
+
+test "awslc_ed25519_and_x25519_kats" {
+    provide { std.sys.Host, Sys, Live } {
+        // RFC 8032 section 7.1 test vector 1 (empty message).
+        let ed_seed: [u8; 32] = test_hex_32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")?
+        let ed_pub: [u8; 32] = bloody_jose.JoseCrypto.ed25519_public(ed_seed)?
+        assert std.enc.hex_str(ed_pub) == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        let empty: Vec<u8> = Vec.new<u8>()
+        let ed_sig: [u8; 64] = bloody_jose.JoseCrypto.ed25519_sign(ed_seed, empty.view_of())?
+        let expected_sig: [u8; 64] = test_hex_64(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        )?
+        assert bloody_jose.ct_eq_bytes(ed_sig, expected_sig)
+        assert bloody_jose.JoseCrypto.ed25519_verify(ed_pub, empty.view_of(), ed_sig)
+        let bad_sig: [u8; 64] = ed_sig
+        bad_sig[0u64] = bad_sig[0u64] ^ 1u8
+        assert !bloody_jose.JoseCrypto.ed25519_verify(ed_pub, empty.view_of(), bad_sig)
+
+        // RFC 7748 X25519 key agreement and low-order rejection.
+        let a_priv: [u8; 32] = test_hex_32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")?
+        let b_priv: [u8; 32] = test_hex_32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")?
+        let a_pub: [u8; 32] = bloody_jose.JoseCrypto.x25519_public(a_priv)?
+        let b_pub: [u8; 32] = bloody_jose.JoseCrypto.x25519_public(b_priv)?
+        assert std.enc.hex_str(a_pub) == "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+        assert std.enc.hex_str(b_pub) == "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
+
+        let shared_ab: [u8; 32] = bloody_jose.JoseCrypto.x25519_ecdh(a_priv, b_pub)?
+        let shared_ba: [u8; 32] = bloody_jose.JoseCrypto.x25519_ecdh(b_priv, a_pub)?
+        assert std.enc.hex_str(shared_ab) == "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+        assert bloody_jose.ct_eq_bytes(shared_ab, shared_ba)
+
+        let zero: [u8; 32] = [0u8; 32]
+        let zero_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.x25519_ecdh(a_priv, zero)?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweDecryptionFailed
+                true
+            },
+        }
+        assert zero_failed
+
+        let one: [u8; 32] = [0u8; 32]
+        one[0u64] = 1u8
+        let low_order_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.x25519_ecdh(a_priv, one)?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweDecryptionFailed
+                true
+            },
+        }
+        assert low_order_failed
+    }
+}
+
+test "awslc_ec_p256_p384_p521_ecdsa_ecdh_and_keygen" {
+    provide { std.sys.Host, Sys, Live } {
+        let msg: Vec<u8> = std.bytes.of_str("bloody-jose ec test")
+
+        // P-256 (32-byte coordinates).
+        let p256_da: Vec<u8> = test_hex_vec("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433")?
+        let p256_xa: Vec<u8> = test_hex_vec("dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180")?
+        let p256_ya: Vec<u8> = test_hex_vec("5271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3")?
+        let p256_xb: Vec<u8> = test_hex_vec("d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63")?
+        let p256_yb: Vec<u8> = test_hex_vec("56fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab")?
+        let p256_z: Vec<u8> = bloody_jose.JoseCrypto.ec_ecdh(.P256, p256_da.view_of(), p256_xb.view_of(), p256_yb.view_of())?
+        assert std.enc.hex_str(p256_z.view_of()) == "d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de"
+        let p256_sig_ossl: Vec<u8> = test_hex_vec("7ae8f8cb87654ae3c5adcbac3ed9cf387a8c83425d51d647a1e4027d3100954c8d86e52068bb7e49a7a6631b6767988c895f8fa93ef7eae4059957d41bb00301")?
+        assert bloody_jose.JoseCrypto.ec_verify(.P256, p256_xa.view_of(), p256_ya.view_of(), .Sha256, msg.view_of(), p256_sig_ossl.view_of())
+        let p256_sig: Vec<u8> = bloody_jose.JoseCrypto.ec_sign(.P256, p256_da.view_of(), .Sha256, msg.view_of())?
+        assert p256_sig.len() == 64u64
+        assert bloody_jose.JoseCrypto.ec_verify(.P256, p256_xa.view_of(), p256_ya.view_of(), .Sha256, msg.view_of(), p256_sig.view_of())
+
+        // P-384 (48-byte coordinates).
+        let p384_da: Vec<u8> = test_hex_vec("bc4430c0d068136056a5728593017b3c68be76a25b5c2a6e965346cef4196cface5a7a0e0adb0716c8fe7f9fc967219d")?
+        let p384_xa: Vec<u8> = test_hex_vec("91b006a2cd4dcf4ddbfcb434ce44ae3f4c13e9e39396a0a29e5b1fa29bb62533a21d067842e10144d145efc1b5999e60")?
+        let p384_ya: Vec<u8> = test_hex_vec("c0ca66aea9e3e47d02e9f6463423ddb90e0ef66d38da01b1acd84d585eddc9672a61de02e250bbc051ada07874a6c9a0")?
+        let p384_xb: Vec<u8> = test_hex_vec("45dbe91a2a79f69c6ca5656648e6d280dc40ed6b0d9dbf71ac64abd38ec09acf593da5b483478a73c0760ad4eded1bf1")?
+        let p384_yb: Vec<u8> = test_hex_vec("ee33e48775aae35554fab3f0e528076c34c7ec564b9b3a4d046c93808495128e3f436878eced336bfcbba8b0324e1457")?
+        let p384_z: Vec<u8> = bloody_jose.JoseCrypto.ec_ecdh(.P384, p384_da.view_of(), p384_xb.view_of(), p384_yb.view_of())?
+        assert std.enc.hex_str(p384_z.view_of()) == "b99beafa5352e387160b50b77529916365fd4c102faa5762e9157107b8ccbd728e30bca12640fae897c12ac6f7298397"
+        let p384_sig_ossl: Vec<u8> = test_hex_vec("2fc9ebb0273603f7a4efeb1fad5246eafc3c914e639bde99af941cf84d75f2ab1408564f62d02ea2371a5fa3b97aee05fea06ec85a9223543db00c311850b9f564237ee0d28c5933d5de5258902a48e2a1c7f650fed279e828059dea2df5c402")?
+        assert bloody_jose.JoseCrypto.ec_verify(.P384, p384_xa.view_of(), p384_ya.view_of(), .Sha384, msg.view_of(), p384_sig_ossl.view_of())
+        let p384_sig: Vec<u8> = bloody_jose.JoseCrypto.ec_sign(.P384, p384_da.view_of(), .Sha384, msg.view_of())?
+        assert p384_sig.len() == 96u64
+        assert bloody_jose.JoseCrypto.ec_verify(.P384, p384_xa.view_of(), p384_ya.view_of(), .Sha384, msg.view_of(), p384_sig.view_of())
+
+        // P-521 (66-byte coordinates with leading 0x00 / 0x01 bytes).
+        let p521_da: Vec<u8> = test_hex_vec("002b8e095feb76d9d9d729c2567e3151a0267b80959997578e10d125960852d4041c42d2522121bd02bc0ba9ccaec7221b81231bb1a186114e9a05a7e25bfba4e59a")?
+        let p521_xa: Vec<u8> = test_hex_vec("00503e09e96cf53ad26fbcfb1dfecfd2cb16b1eb72509947f59274f9830952f300c9e0fb20844338fcf37ae1f4c85d1ace6fa53fc969fbacc994e95c83df0a6aacb3")?
+        let p521_ya: Vec<u8> = test_hex_vec("00a787d26bf59696d1e7883b144756f3807f5e4ef456cc4dc838a73086855883823af373d32fc60af6909168d574877e1787d071caa7435d44e1d2cadc91682974c3")?
+        let p521_xb: Vec<u8> = test_hex_vec("01febaa3d34b12cfa98433a407e83e2c2679a7cc9a6fbd9a811d0d29bed5e7dabe6d0dca3239fb2c821969f3f73a4bb139642d46f97136f122532b2922670562d7b8")?
+        let p521_yb: Vec<u8> = test_hex_vec("0120550868065b9bc74e4bff3036aa3414f24fe634c11bff953bd376d9195c60174091b62b04d95af27724a04e80e542e31a91eb2d422ede922c5f06c398b1e57133")?
+        let p521_z: Vec<u8> = bloody_jose.JoseCrypto.ec_ecdh(.P521, p521_da.view_of(), p521_xb.view_of(), p521_yb.view_of())?
+        assert p521_z.len() == 66u64
+        assert std.enc.hex_str(p521_z.view_of()) == "00fa4f3bb24180e540786c3ecaa7a65771f75ec48ba5ef779bd089c9752f3a21543730ea302187664a2fb10a7825bf582a98489dd93a5aa90d5be32b9bb642798854"
+        let p521_sig_ossl: Vec<u8> = test_hex_vec("01effc373b3befe011f3bd01937264c4574c9d1a66ea8fcd77002235995eeed6cc1ac487d1cb5bb9a810993aae952ed5cd5395971b917ca417dfeddeef961e9698790085ad9019201b55f693b516002e0a50e16a0013b970fb7510bd932b71d8aaa3918612bb40ce58f3c99bf5002a55b06052c7197c5b174487fd076919114ceeeaabf0")?
+        assert bloody_jose.JoseCrypto.ec_verify(.P521, p521_xa.view_of(), p521_ya.view_of(), .Sha512, msg.view_of(), p521_sig_ossl.view_of())
+        let p521_sig: Vec<u8> = bloody_jose.JoseCrypto.ec_sign(.P521, p521_da.view_of(), .Sha512, msg.view_of())?
+        assert p521_sig.len() == 132u64
+        assert bloody_jose.JoseCrypto.ec_verify(.P521, p521_xa.view_of(), p521_ya.view_of(), .Sha512, msg.view_of(), p521_sig.view_of())
+
+        // Keygen round-trips on P-256, P-384, and P-521.
+        for crv in [bloody_jose.EcCurve.P256, bloody_jose.EcCurve.P384, bloody_jose.EcCurve.P521] {
+            let cl: u64 = crv.coord_len()
+            let hash: bloody_jose.HashAlg = match crv {
+                .P256 => .Sha256,
+                .P384 => .Sha384,
+                .P521 => .Sha512,
+            }
+            let kp_a: bloody_jose.EcRawKeyPair = bloody_jose.JoseCrypto.ec_generate(crv)?
+            let kp_b: bloody_jose.EcRawKeyPair = bloody_jose.JoseCrypto.ec_generate(crv)?
+            assert kp_a.priv_d.len() == cl && kp_a.pub_x.len() == cl && kp_a.pub_y.len() == cl
+            let sig: Vec<u8> = bloody_jose.JoseCrypto.ec_sign(crv, kp_a.priv_d.view_of(), hash, msg.view_of())?
+            assert sig.len() == cl * 2u64
+            assert bloody_jose.JoseCrypto.ec_verify(crv, kp_a.pub_x.view_of(), kp_a.pub_y.view_of(), hash, msg.view_of(), sig.view_of())
+            let z_ab: Vec<u8> = bloody_jose.JoseCrypto.ec_ecdh(crv, kp_a.priv_d.view_of(), kp_b.pub_x.view_of(), kp_b.pub_y.view_of())?
+            let z_ba: Vec<u8> = bloody_jose.JoseCrypto.ec_ecdh(crv, kp_b.priv_d.view_of(), kp_a.pub_x.view_of(), kp_a.pub_y.view_of())?
+            assert z_ab.len() == cl
+            assert bloody_jose.ct_eq_bytes(z_ab.view_of(), z_ba.view_of())
+        }
+
+        // SHA-1 rejected for ECDSA sign/verify.
+        let sha1_ec_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.ec_sign(.P256, p256_da.view_of(), .Sha1, msg.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .NotSupported
+                true
+            },
+        }
+        assert sha1_ec_failed
+        assert !bloody_jose.JoseCrypto.ec_verify(.P256, p256_xa.view_of(), p256_ya.view_of(), .Sha1, msg.view_of(), p256_sig.view_of())
+    }
+}
+
+test "awslc_rsa_2048_crt_nocrt_oaep_and_keygen" {
+    provide { std.sys.Host, Sys, Live } {
+        let kp: bloody_jose.RsaRawKeyPair = test_rsa_2048_keypair()?
+        let no_crt: bloody_jose.RsaRawPrivate = make_non_crt(kp.private_key)
+        let msg: Vec<u8> = std.bytes.of_str("bloody-jose rsa test message")
+
+        let ossl_rs256: Vec<u8> = test_hex_parts([
+            "0df56e089071997886aca59ed7a90718eb381602288cad5de81142eb6a6f863d",
+            "64cb82a9fc0c390120f207a18767a5de52f0dd35097bd192f410ae4833afc868",
+            "566186014c37c16475f4540d2e49bc45b71decebead1739a08ae21751d38b756",
+            "bc32d0a1550de0dd1a112381d70ac9489d7198407ad6b6c09089f0d39e35457b",
+            "27f919737cd3b50f4ef673a37a37abfb8c11138bf9b351e72d748e91e889260f",
+            "ebfbdf3e02d87ed64d51854e37b10afb50aab28ae1385f563190cc3a54ce492e",
+            "3696cc946cd531dad6259c72abd11d95bc5216bb7f7e737a2b973b1385f7b9aa",
+            "4318067e526a7816b6a4fc6107473744dab77dc24a8959450b3e1b638b2ba18e",
+        ])?
+        let ossl_rs384: Vec<u8> = test_hex_parts([
+            "a5c0a63293c3cd3a198d47f271befe2777e5312f6ad70b04299295e60a4c604b",
+            "f9e4bbcfe7ee31962cbfa2d595a91f55271bb2dce82ac5dde8768bf803a9c1fe",
+            "fcb69bfd18a31454342c76d3c20e8f1870ae45b62a1bc1a0011872a2997339fc",
+            "30d4531c12ca80670ba8213d0fda43883afeb0bd0182eb161c0b94b5136b63a3",
+            "f590949dcbf0541a8e9af8161bf3cfc5eab90401d16a57228c92822bdc400d76",
+            "497fbce06f0f65f298aa9f10ff1bbc86f95c70e179d63414207b7d29a60a9948",
+            "cf6be7894965c9ef6ae99fa39ac326353a4c80b41e240d1ce28857f90e0029d8",
+            "c179b7c0357d82b20a95f7825e5c7de81b298f3a7787cafec0462e110a5e2a22",
+        ])?
+        let ossl_rs512: Vec<u8> = test_hex_parts([
+            "a10b2e731747f88251e3016c15395adb2da3b9ec5d90ee7854004847d6dd214e",
+            "ffe5dac38b0a585d5c62215e764c25fffb38dd1a9400b47f32ba771f37be589d",
+            "b0fc98572786a9ac647db4bd211d3a05370ef9f3a946bc6211ddd6c672a810dc",
+            "0f1f5c18124b2acf6ec795a824fae891c73b73a84e0fc43688425c921588dd61",
+            "95623238d935673ef62e8243081f53e41a9df9e0bcb697fc8a4fd9837e003456",
+            "7cf5b684907d0b206474b11d3478da9471991be2587b6386ee1f6f8e4fd15b60",
+            "8641b8b949bbdb1a5f9f73c38750412ff8f39c1ab7b44a3b746ae26ad7024ae9",
+            "46d450b1b761f1a3227debabd78c0594531bd2eb37db106c88380089c4c5595e",
+        ])?
+
+        assert bloody_jose.ct_eq_bytes(
+            bloody_jose.JoseCrypto.rsa_sign_pkcs1(kp.private_key, .Sha256, msg.view_of())?.view_of(),
+            ossl_rs256.view_of(),
+        )
+        assert bloody_jose.ct_eq_bytes(
+            bloody_jose.JoseCrypto.rsa_sign_pkcs1(kp.private_key, .Sha384, msg.view_of())?.view_of(),
+            ossl_rs384.view_of(),
+        )
+        assert bloody_jose.ct_eq_bytes(
+            bloody_jose.JoseCrypto.rsa_sign_pkcs1(kp.private_key, .Sha512, msg.view_of())?.view_of(),
+            ossl_rs512.view_of(),
+        )
+        assert bloody_jose.JoseCrypto.rsa_verify_pkcs1(kp.public_key, .Sha256, msg.view_of(), ossl_rs256.view_of())
+        assert bloody_jose.JoseCrypto.rsa_verify_pkcs1(kp.public_key, .Sha384, msg.view_of(), ossl_rs384.view_of())
+        assert bloody_jose.JoseCrypto.rsa_verify_pkcs1(kp.public_key, .Sha512, msg.view_of(), ossl_rs512.view_of())
+
+        // Non-CRT RSA private key works for PKCS#1, PSS, and OAEP decryption.
+        assert bloody_jose.ct_eq_bytes(
+            bloody_jose.JoseCrypto.rsa_sign_pkcs1(no_crt, .Sha256, msg.view_of())?.view_of(),
+            ossl_rs256.view_of(),
+        )
+        let pss_nocrt: Vec<u8> = bloody_jose.JoseCrypto.rsa_sign_pss(no_crt, .Sha256, msg.view_of())?
+        assert bloody_jose.JoseCrypto.rsa_verify_pss(kp.public_key, .Sha256, msg.view_of(), pss_nocrt.view_of())
+
+        // PSS sign/verify across SHA-256/384/512 + tamper rejection.
+        for h in [bloody_jose.HashAlg.Sha256, bloody_jose.HashAlg.Sha384, bloody_jose.HashAlg.Sha512] {
+            let sig: Vec<u8> = bloody_jose.JoseCrypto.rsa_sign_pss(kp.private_key, h, msg.view_of())?
+            assert bloody_jose.JoseCrypto.rsa_verify_pss(kp.public_key, h, msg.view_of(), sig.view_of())
+            let bad_sig: Vec<u8> = sig.clone()
+            bad_sig[10u64] = bad_sig[10u64] ^ 1u8
+            assert !bloody_jose.JoseCrypto.rsa_verify_pss(kp.public_key, h, msg.view_of(), bad_sig.view_of())
+        }
+
+        // OAEP across SHA-1/256/384/512 with both CRT and non-CRT private keys.
+        let cek: Vec<u8> = test_hex_vec("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")?
+        for h in [
+            bloody_jose.HashAlg.Sha1,
+            bloody_jose.HashAlg.Sha256,
+            bloody_jose.HashAlg.Sha384,
+            bloody_jose.HashAlg.Sha512,
+        ] {
+            let ct: Vec<u8> = bloody_jose.JoseCrypto.rsa_oaep_encrypt(kp.public_key, h, cek.view_of())?
+            let pt_crt: Vec<u8> = bloody_jose.JoseCrypto.rsa_oaep_decrypt(kp.private_key, h, ct.view_of())?
+            let pt_nocrt: Vec<u8> = bloody_jose.JoseCrypto.rsa_oaep_decrypt(no_crt, h, ct.view_of())?
+            assert bloody_jose.ct_eq_bytes(pt_crt.view_of(), cek.view_of())
+            assert bloody_jose.ct_eq_bytes(pt_nocrt.view_of(), cek.view_of())
+
+            let bad_ct: Vec<u8> = ct.clone()
+            bad_ct[200u64] = bad_ct[200u64] ^ 1u8
+            let oaep_failed: bool = try {
+                let _ = bloody_jose.JoseCrypto.rsa_oaep_decrypt(kp.private_key, h, bad_ct.view_of())?
+                false
+            } catch {
+                e => {
+                    assert e.code == .JweDecryptionFailed
+                    true
+                },
+            }
+            assert oaep_failed
+        }
+
+        // Reject modulus < 2048 bits, SHA-1 signing, and partial CRT components.
+        let gen_1024_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.rsa_generate(1024u64)?
+            false
+        } catch {
+            e => {
+                assert e.code == .NotSupported
+                true
+            },
+        }
+        assert gen_1024_failed
+
+        let sha1_sign_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.rsa_sign_pkcs1(kp.private_key, .Sha1, msg.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .NotSupported
+                true
+            },
+        }
+        assert sha1_sign_failed
+        assert !bloody_jose.JoseCrypto.rsa_verify_pkcs1(kp.public_key, .Sha1, msg.view_of(), ossl_rs256.view_of())
+
+        let sha1_pss_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.rsa_sign_pss(kp.private_key, .Sha1, msg.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .NotSupported
+                true
+            },
+        }
+        assert sha1_pss_failed
+        assert !bloody_jose.JoseCrypto.rsa_verify_pss(kp.public_key, .Sha1, msg.view_of(), ossl_rs256.view_of())
+
+        let partial_crt: bloody_jose.RsaRawPrivate = bloody_jose.RsaRawPrivate {
+            n: kp.private_key.n.clone(),
+            e: kp.private_key.e.clone(),
+            d: kp.private_key.d.clone(),
+            p: kp.private_key.p.clone(),
+            q: .None,
+            dp: .None,
+            dq: .None,
+            qi: .None,
+        }
+        let partial_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.rsa_sign_pkcs1(partial_crt, .Sha256, msg.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .JwkInvalid
+                true
+            },
+        }
+        assert partial_failed
+
+        // Leading zero bytes must not bypass the 2048-bit RSA modulus floor.
+        let padded_short_n: Vec<u8> = std.Vec.zeroed_u8(256u64)
+        padded_short_n[128u64] = 0x80u8
+        padded_short_n[255u64] = 0x01u8
+        let short_pub: bloody_jose.RsaRawPublic = bloody_jose.RsaRawPublic {
+            n: padded_short_n,
+            e: kp.public_key.e.clone(),
+        }
+        assert !bloody_jose.JoseCrypto.rsa_verify_pkcs1(short_pub, .Sha256, msg.view_of(), ossl_rs256.view_of())
+        let short_oaep_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.rsa_oaep_encrypt(short_pub, .Sha256, cek.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .JwkInvalid
+                true
+            },
+        }
+        assert short_oaep_failed
+
+        // RSA-2048 keygen round-trip.
+        let gen_kp: bloody_jose.RsaRawKeyPair = bloody_jose.JoseCrypto.rsa_generate(2048u64)?
+        assert gen_kp.public_key.n.len() == 256u64
+        let gen_sig: Vec<u8> = bloody_jose.JoseCrypto.rsa_sign_pkcs1(gen_kp.private_key, .Sha256, msg.view_of())?
+        assert bloody_jose.JoseCrypto.rsa_verify_pkcs1(gen_kp.public_key, .Sha256, msg.view_of(), gen_sig.view_of())
+    }
+}
+
+test "awslc_error_queue_and_buffer_hygiene" {
+    provide { std.sys.Host, Sys, Live } {
+        let kp: bloody_jose.RsaRawKeyPair = test_rsa_2048_keypair()?
+        let key16: [u8; 16] = [0x42u8; 16]
+        let nonce12: [u8; 12] = [0x01u8; 12]
+        let aad: Vec<u8> = std.bytes.of_str("hygiene-aad")
+        let plain: Vec<u8> = std.bytes.of_str("hygiene-plaintext")
+
+        // 1. Failing aes_gcm_open (bad tag) cleanses output buffer completely.
+        let sealed: (Vec<u8>, [u8; 16]) = bloody_jose.JoseCrypto.aes_gcm_seal(key16, nonce12, aad.view_of(), plain.view_of())?
+        let bad_tag: [u8; 16] = sealed.1
+        bad_tag[0u64] = bad_tag[0u64] ^ 0xffu8
+        let gcm_out: Vec<u8> = std.Vec.zeroed_u8(plain.len())
+        let gi: u64 = 0u64
+        while gi < gcm_out.len() {
+            gcm_out[gi] = 0xaau8
+            gi += 1u64
+        }
+        let gcm_rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut gcm_out, 0u64, gcm_out.len())
+            Sys.aes_gcm_open(key16, nonce12, aad.view_of(), sealed.0.view_of(), bad_tag, mut dst)
+        }
+        assert gcm_rc == BJ_ERR_AUTH_FAILED
+        assert is_all_zero(gcm_out.view_of())
+
+        // 2. Failing rsa_oaep_decrypt (tampered ciphertext) cleanses output buffer and sets len = 0.
+        let oaep_ct: Vec<u8> = bloody_jose.JoseCrypto.rsa_oaep_encrypt(kp.public_key, .Sha256, plain.view_of())?
+        let bad_ct: Vec<u8> = oaep_ct.clone()
+        bad_ct[128u64] = bad_ct[128u64] ^ 0xffu8
+        let oaep_out: Vec<u8> = std.Vec.zeroed_u8(256u64)
+        let oi: u64 = 0u64
+        while oi < oaep_out.len() {
+            oaep_out[oi] = 0xbbu8
+            oi += 1u64
+        }
+        let oaep_len: u64 = 999u64
+        let empty: [u8; 0] = []
+        let oaep_rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut oaep_out, 0u64, 256u64)
+            Sys.rsa_oaep_decrypt(
+                BJ_HASH_SHA256,
+                kp.private_key.n.view_of(),
+                kp.private_key.e.view_of(),
+                kp.private_key.d.view_of(),
+                empty,
+                empty,
+                empty,
+                empty,
+                empty,
+                bad_ct.view_of(),
+                mut dst,
+                mut oaep_len,
+            )
+        }
+        assert oaep_rc == BJ_ERR_AUTH_FAILED
+        assert oaep_len == 0u64
+        assert is_all_zero(oaep_out.view_of())
+
+        // 3. Failing ec_ecdh (off-curve peer point) cleanses output buffer completely.
+        let p256_da: Vec<u8> = test_hex_vec("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433")?
+        let p256_xb: Vec<u8> = test_hex_vec("d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63")?
+        let p256_yb_bad: Vec<u8> = test_hex_vec("56fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872aa")?
+        let ecdh_out: [u8; 32] = [0xccu8; 32]
+        let ecdh_rc: i32 = Sys.ec_ecdh(BJ_CURVE_P256, p256_da.view_of(), p256_xb.view_of(), p256_yb_bad.view_of(), mut ecdh_out)
+        assert ecdh_rc == BJ_ERR_INVALID_INPUT
+        assert is_all_zero(ecdh_out)
+
+        // Immediately run valid sign, encrypt, decrypt, and ECDH operations on the same thread.
+        let opened: Vec<u8> = bloody_jose.JoseCrypto.aes_gcm_open(key16, nonce12, aad.view_of(), sealed.0.view_of(), sealed.1)?
+        assert bloody_jose.ct_eq_bytes(opened.view_of(), plain.view_of())
+        let oaep_pt: Vec<u8> = bloody_jose.JoseCrypto.rsa_oaep_decrypt(kp.private_key, .Sha256, oaep_ct.view_of())?
+        assert bloody_jose.ct_eq_bytes(oaep_pt.view_of(), plain.view_of())
+        let sig: Vec<u8> = bloody_jose.JoseCrypto.rsa_sign_pss(kp.private_key, .Sha256, plain.view_of())?
+        assert bloody_jose.JoseCrypto.rsa_verify_pss(kp.public_key, .Sha256, plain.view_of(), sig.view_of())
+        let p256_yb_ok: Vec<u8> = test_hex_vec("56fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab")?
+        let z_ok: Vec<u8> = bloody_jose.JoseCrypto.ec_ecdh(.P256, p256_da.view_of(), p256_xb.view_of(), p256_yb_ok.view_of())?
+        assert std.enc.hex_str(z_ok.view_of()) == "d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de"
+    }
+}
+
+test "awslc_cross_check_with_pure_crypto_jwt" {
+    provide { std.sys.Host, Sys } {
+        let hs_key: bloody_jose.Key = make_symmetric_key(std.bytes.of_str("0123456789abcdef0123456789abcdef"))
+        let rsa_kp: bloody_jose.RsaRawKeyPair = test_rsa_2048_keypair()?
+        let rsa_pub: bloody_jose.Key = make_rsa_public_key(rsa_kp.public_key)
+        let rsa_priv: bloody_jose.Key = make_rsa_private_key(rsa_kp.private_key)
+
+        // SignJwt with PureCrypto -> jwt_verify with bloody_jose_awslc.Live.
+        let hs_b: bloody_jose.SignJwt = bloody_jose.SignJwt.new()
+        hs_b.set_protected_header(bloody_jose.JwsHeader.with_alg("HS256"))
+        hs_b.set_subject("pure-to-awslc")
+        let hs_tok_pure: str = provide { crypto.Unaudited, bloody_jose.PureCrypto } {
+            hs_b.sign(hs_key)?
+        }
+        let hs_ver_awslc: bloody_jose.JwtVerifyResult = provide { Live } {
+            bloody_jose.jwt_verify(hs_tok_pure, hs_key, bloody_jose.JwtVerifyOptions.default())?
+        }
+        assert hs_ver_awslc.payload.get_view("sub").get()?.as_str_view() == .Some("pure-to-awslc")
+
+        // SignJwt with bloody_jose_awslc.Live -> jwt_verify with PureCrypto.
+        let rs_b: bloody_jose.SignJwt = bloody_jose.SignJwt.new()
+        rs_b.set_protected_header(bloody_jose.JwsHeader.with_alg("PS256"))
+        rs_b.set_subject("awslc-to-pure")
+        let rs_tok_awslc: str = provide { Live } {
+            rs_b.sign(rsa_priv)?
+        }
+        let rs_ver_pure: bloody_jose.JwtVerifyResult = provide { crypto.Unaudited, bloody_jose.PureCrypto } {
+            bloody_jose.jwt_verify(rs_tok_awslc, rsa_pub, bloody_jose.JwtVerifyOptions.default())?
+        }
+        assert rs_ver_pure.payload.get_view("sub").get()?.as_str_view() == .Some("awslc-to-pure")
+
+        // EncryptJwt with PureCrypto (RSA-OAEP-256 + A256GCM) -> jwt_decrypt with bloody_jose_awslc.Live.
+        let enc_hdr: bloody_jose.JweHeader = bloody_jose.JweHeader.new()
+        enc_hdr.alg = .Some("RSA-OAEP-256")
+        enc_hdr.enc = .Some("A256GCM")
+        let enc_b1: bloody_jose.EncryptJwt = bloody_jose.EncryptJwt.new()
+        enc_b1.set_protected_header(enc_hdr)
+        enc_b1.set_subject("enc-pure-to-awslc")
+        let jwe_pure: str = provide { crypto.Unaudited, bloody_jose.PureCrypto } {
+            enc_b1.encrypt(rsa_pub)?
+        }
+        let dec_awslc: bloody_jose.JwtDecryptResult = provide { Live } {
+            bloody_jose.jwt_decrypt(jwe_pure, rsa_priv, bloody_jose.JwtDecryptOptions.default())?
+        }
+        assert dec_awslc.payload.get_view("sub").get()?.as_str_view() == .Some("enc-pure-to-awslc")
+
+        // EncryptJwt with bloody_jose_awslc.Live (dir + A192CBC-HS384) -> jwt_decrypt with PureCrypto.
+        let cbc_key: bloody_jose.Key = make_symmetric_key(test_hex_vec("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f")?)
+        let enc_hdr2: bloody_jose.JweHeader = bloody_jose.JweHeader.new()
+        enc_hdr2.alg = .Some("dir")
+        enc_hdr2.enc = .Some("A192CBC-HS384")
+        let enc_b2: bloody_jose.EncryptJwt = bloody_jose.EncryptJwt.new()
+        enc_b2.set_protected_header(enc_hdr2)
+        enc_b2.set_subject("enc-awslc-to-pure")
+        let jwe_awslc: str = provide { Live } {
+            enc_b2.encrypt(cbc_key)?
+        }
+        let dec_pure: bloody_jose.JwtDecryptResult = provide { crypto.Unaudited, bloody_jose.PureCrypto } {
+            bloody_jose.jwt_decrypt(jwe_awslc, cbc_key, bloody_jose.JwtDecryptOptions.default())?
+        }
+        assert dec_pure.payload.get_view("sub").get()?.as_str_view() == .Some("enc-awslc-to-pure")
+
+        // ES512 (66-byte P-521) signed with AWS-LC -> verified with PureCrypto, and EdDSA reverse.
+        let p521_d: Vec<u8> = test_hex_vec("002b8e095feb76d9d9d729c2567e3151a0267b80959997578e10d125960852d4041c42d2522121bd02bc0ba9ccaec7221b81231bb1a186114e9a05a7e25bfba4e59a")?
+        let p521_x: Vec<u8> = test_hex_vec("00503e09e96cf53ad26fbcfb1dfecfd2cb16b1eb72509947f59274f9830952f300c9e0fb20844338fcf37ae1f4c85d1ace6fa53fc969fbacc994e95c83df0a6aacb3")?
+        let p521_y: Vec<u8> = test_hex_vec("00a787d26bf59696d1e7883b144756f3807f5e4ef456cc4dc838a73086855883823af373d32fc60af6909168d574877e1787d071caa7435d44e1d2cadc91682974c3")?
+        let ec_priv: bloody_jose.Key = bloody_jose.Key {
+            material: .EcPrivate { crv: .P521, x: p521_x.clone(), y: p521_y.clone(), d: p521_d },
+            kid: .None,
+            use_: .None,
+            alg: .None,
+            key_ops: .None,
+            ext: .None,
+        }
+        let ec_pub: bloody_jose.Key = bloody_jose.Key {
+            material: .EcPublic { crv: .P521, x: p521_x, y: p521_y },
+            kid: .None,
+            use_: .None,
+            alg: .None,
+            key_ops: .None,
+            ext: .None,
+        }
+        let ec_b: bloody_jose.SignJwt = bloody_jose.SignJwt.new()
+        ec_b.set_protected_header(bloody_jose.JwsHeader.with_alg("ES512"))
+        ec_b.set_subject("es512-awslc-to-pure")
+        let ec_tok: str = provide { Live } {
+            ec_b.sign(ec_priv)?
+        }
+        let ec_ver: bloody_jose.JwtVerifyResult = provide { crypto.Unaudited, bloody_jose.PureCrypto } {
+            bloody_jose.jwt_verify(ec_tok, ec_pub, bloody_jose.JwtVerifyOptions.default())?
+        }
+        assert ec_ver.payload.get_view("sub").get()?.as_str_view() == .Some("es512-awslc-to-pure")
+
+        let ed_seed: [u8; 32] = test_hex_32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")?
+        let ed_pub_bytes: [u8; 32] = test_hex_32("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")?
+        let ed_priv: bloody_jose.Key = bloody_jose.Key {
+            material: .OkpPrivate { crv: .Ed25519, x: ed_pub_bytes, d: ed_seed },
+            kid: .None,
+            use_: .None,
+            alg: .None,
+            key_ops: .None,
+            ext: .None,
+        }
+        let ed_pub: bloody_jose.Key = bloody_jose.Key {
+            material: .OkpPublic { crv: .Ed25519, x: ed_pub_bytes },
+            kid: .None,
+            use_: .None,
+            alg: .None,
+            key_ops: .None,
+            ext: .None,
+        }
+        let ed_b: bloody_jose.SignJwt = bloody_jose.SignJwt.new()
+        ed_b.set_protected_header(bloody_jose.JwsHeader.with_alg("EdDSA"))
+        ed_b.set_subject("eddsa-pure-to-awslc")
+        let ed_tok: str = provide { crypto.Unaudited, bloody_jose.PureCrypto } {
+            ed_b.sign(ed_priv)?
+        }
+        let ed_ver: bloody_jose.JwtVerifyResult = provide { Live } {
+            bloody_jose.jwt_verify(ed_tok, ed_pub, bloody_jose.JwtVerifyOptions.default())?
+        }
+        assert ed_ver.payload.get_view("sub").get()?.as_str_view() == .Some("eddsa-pure-to-awslc")
+    }
+}

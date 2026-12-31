@@ -1,0 +1,921 @@
+/// AWS-LC backend provider (`bloody_jose_awslc.Live`) for `bloody_jose.JoseCrypto`.
+///
+/// Validates all key lengths, buffer sizes, curve IDs, hash allow-lists, and RSA modulus bounds
+/// (`>= 2048` and `<= 8192` bits) in Blood before crossing into `Sys` (`jose_shim.c`), uses zero
+/// `std.Unsafe`, enforces constant-time MAC-before-decrypt for `A*CBC-HS*`, and always allocates
+/// a full modulus-sized buffer for `RSA-OAEP` decryption.
+namespace bloody_jose_awslc
+
+// AWS-LC's `PKCS5_PBKDF2_HMAC` rejects `iterations > INT_MAX` (verified by `_Static_assert`
+// in `jose_shim.c`).
+priv const BJ_MAX_PBKDF2_ITERATIONS: u32 = 2_147_483_647u32
+priv const BJ_MAX_RSA_BITS: u64 = 8192u64
+priv const BJ_AES_BLOCK_LEN: u64 = 16u64
+priv const BJ_AES_GCM_TAG_LEN: u64 = 16u64
+
+@derive(Copy)
+priv struct HashSpec {
+    alg: u32,
+    digest_len: u64,
+}
+
+@derive(Copy)
+priv struct CbcHmacSpec {
+    hash: HashSpec,
+    cek_len: u64,
+    mac_key_len: u64,
+    tag_len: u64,
+}
+
+@derive(Copy)
+priv struct CurveSpec {
+    id: u32,
+    coord_len: u64,
+}
+
+@inline
+priv fn is_valid_aes_key_len(len: u64) -> bool {
+    len == 16u64 || len == 24u64 || len == 32u64
+}
+
+priv fn select_hash(hash: bloody_jose.HashAlg, allow_sha1: bool) -> HashSpec fails { bloody_jose.JoseError } {
+    match hash {
+        .Sha1 => {
+            if !allow_sha1 {
+                fail bloody_jose.JoseError.new(.NotSupported, "unsupported hash algorithm")
+            }
+            HashSpec { alg: BJ_HASH_SHA1, digest_len: 20u64 }
+        },
+        .Sha256 => HashSpec { alg: BJ_HASH_SHA256, digest_len: 32u64 },
+        .Sha384 => HashSpec { alg: BJ_HASH_SHA384, digest_len: 48u64 },
+        .Sha512 => HashSpec { alg: BJ_HASH_SHA512, digest_len: 64u64 },
+    }
+}
+
+priv fn select_hash_opt(hash: bloody_jose.HashAlg, allow_sha1: bool) -> Option<HashSpec> {
+    match hash {
+        .Sha1 => if allow_sha1 { .Some(HashSpec { alg: BJ_HASH_SHA1, digest_len: 20u64 }) } else { .None },
+        .Sha256 => .Some(HashSpec { alg: BJ_HASH_SHA256, digest_len: 32u64 }),
+        .Sha384 => .Some(HashSpec { alg: BJ_HASH_SHA384, digest_len: 48u64 }),
+        .Sha512 => .Some(HashSpec { alg: BJ_HASH_SHA512, digest_len: 64u64 }),
+    }
+}
+
+priv fn cbc_hmac_spec(enc: bloody_jose.ContentEncAlg) -> CbcHmacSpec fails { bloody_jose.JoseError } {
+    match enc {
+        .A128CbcHs256 => CbcHmacSpec {
+            hash: HashSpec { alg: BJ_HASH_SHA256, digest_len: 32u64 },
+            cek_len: 32u64,
+            mac_key_len: 16u64,
+            tag_len: 16u64,
+        },
+        .A192CbcHs384 => CbcHmacSpec {
+            hash: HashSpec { alg: BJ_HASH_SHA384, digest_len: 48u64 },
+            cek_len: 48u64,
+            mac_key_len: 24u64,
+            tag_len: 24u64,
+        },
+        .A256CbcHs512 => CbcHmacSpec {
+            hash: HashSpec { alg: BJ_HASH_SHA512, digest_len: 64u64 },
+            cek_len: 64u64,
+            mac_key_len: 32u64,
+            tag_len: 32u64,
+        },
+        .A128Gcm | .A192Gcm | .A256Gcm => {
+            fail bloody_jose.JoseError.new(.NotSupported, "unsupported AES-CBC-HMAC algorithm")
+        },
+    }
+}
+
+priv fn curve_spec(crv: bloody_jose.EcCurve) -> CurveSpec {
+    match crv {
+        .P256 => CurveSpec { id: BJ_CURVE_P256, coord_len: 32u64 },
+        .P384 => CurveSpec { id: BJ_CURVE_P384, coord_len: 48u64 },
+        .P521 => CurveSpec { id: BJ_CURVE_P521, coord_len: 66u64 },
+    }
+}
+
+priv fn copy_prefix(src: [u8], len: u64) -> Vec<u8> {
+    if len == 0u64 {
+        return Vec.new<u8>()
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(len)
+    out.push_bytes(src[0u64..len])
+    out
+}
+
+priv fn first_nonzero(bytes: [u8]) -> u64 {
+    let i: u64 = 0u64
+    while i < bytes.len() && bytes[i] == 0u8 {
+        i += 1u64
+    }
+    i
+}
+
+priv fn big_endian_bit_len(bytes: [u8]) -> u64 {
+    let start: u64 = first_nonzero(bytes)
+    if start >= bytes.len() {
+        return 0u64
+    }
+    let msb: u8 = bytes[start]
+    let top_bits: u64 = 0u64
+    while msb > 0u8 {
+        msb = msb >> 1u8
+        top_bits += 1u64
+    }
+    top_bits + (bytes.len() - start - 1u64) * 8u64
+}
+
+priv fn is_odd_be(bytes: [u8]) -> bool {
+    bytes.len() > 0u64 && (bytes[bytes.len() - 1u64] & 1u8) == 1u8
+}
+
+priv fn is_gt_one_be(bytes: [u8]) -> bool {
+    let start: u64 = first_nonzero(bytes)
+    if start >= bytes.len() {
+        return false
+    }
+    let sig_len: u64 = bytes.len() - start
+    sig_len > 1u64 || bytes[start] > 1u8
+}
+
+priv fn validate_rsa_public_k(pub_key: bloody_jose.RsaRawPublic) -> Option<u64> {
+    let n_view: [u8] = pub_key.n.view_of()
+    let e_view: [u8] = pub_key.e.view_of()
+    let bits: u64 = big_endian_bit_len(n_view)
+    if bits < bloody_jose.MIN_RSA_MODULUS_BITS || bits > BJ_MAX_RSA_BITS {
+        return .None
+    }
+    if !is_odd_be(n_view) || !is_odd_be(e_view) || !is_gt_one_be(e_view) {
+        return .None
+    }
+    let n_sig_len: u64 = n_view.len() - first_nonzero(n_view)
+    let e_sig_len: u64 = e_view.len() - first_nonzero(e_view)
+    if e_sig_len > n_sig_len {
+        return .None
+    }
+    .Some((bits + 7u64) / 8u64)
+}
+
+priv fn opt_bytes_slice(opt: Option<Vec<u8>>, empty: [u8]) -> [u8] {
+    match opt {
+        .Some(v) => v.view_of(),
+        .None => empty,
+    }
+}
+
+priv fn validate_rsa_private_k(priv_key: bloody_jose.RsaRawPrivate) -> Option<u64> {
+    let k: u64 = validate_rsa_public_k(bloody_jose.RsaRawPublic {
+        n: priv_key.n.clone(),
+        e: priv_key.e.clone(),
+    })?
+    let d_view: [u8] = priv_key.d.view_of()
+    let d_start: u64 = first_nonzero(d_view)
+    if d_start >= d_view.len() {
+        return .None
+    }
+    let d_sig_len: u64 = d_view.len() - d_start
+    if d_sig_len > k {
+        return .None
+    }
+    let p_len: u64 = match priv_key.p { .Some(v) => v.len(), .None => 0u64 }
+    let q_len: u64 = match priv_key.q { .Some(v) => v.len(), .None => 0u64 }
+    let dp_len: u64 = match priv_key.dp { .Some(v) => v.len(), .None => 0u64 }
+    let dq_len: u64 = match priv_key.dq { .Some(v) => v.len(), .None => 0u64 }
+    let qi_len: u64 = match priv_key.qi { .Some(v) => v.len(), .None => 0u64 }
+    let has_any_crt: bool = p_len > 0u64 || q_len > 0u64 || dp_len > 0u64 || dq_len > 0u64 || qi_len > 0u64
+    let has_all_crt: bool = p_len > 0u64 && q_len > 0u64 && dp_len > 0u64 && dq_len > 0u64 && qi_len > 0u64
+    if has_any_crt && !has_all_crt {
+        return .None
+    }
+    .Some(k)
+}
+
+priv fn run_hmac(spec: HashSpec, key: [u8], data: [u8]) -> Vec<u8> needs { Sys } fails { bloody_jose.JoseError } {
+    let out: Vec<u8> = std.Vec.zeroed_u8(spec.digest_len)
+    errdefer std.crypto.Wipe.wipe_in_place(mut out)
+    let rc: i32 = {
+        let dst: [u8] = Vec.slice_mut<u8>(mut out, 0u64, spec.digest_len)
+        Sys.hmac(spec.alg, key, data, mut dst)
+    }
+    if rc != BJ_OK {
+        fail bloody_jose.JoseError.new(.Generic, "HMAC failed")
+    }
+    out
+}
+
+priv fn compute_cbc_hmac_tag(
+    spec: CbcHmacSpec,
+    mac_key: [u8],
+    aad: [u8],
+    iv: [u8; 16],
+    cipher: [u8],
+) -> Vec<u8> needs { Sys } fails { bloody_jose.JoseError } {
+    let mac_input: std.bytes.Bytes = std.bytes.Bytes.with_capacity(
+        aad.len() + BJ_AES_BLOCK_LEN + cipher.len() + 8u64,
+    )
+    defer std.crypto.Wipe.wipe_in_place(mut mac_input)
+    mac_input.push_bytes(aad)
+    mac_input.push_bytes(iv)
+    mac_input.push_bytes(cipher)
+    mac_input.push_u64_be(aad.len() * 8u64)
+
+    let full_mac: Vec<u8> = run_hmac(spec.hash, mac_key, mac_input.view_of())?
+    defer std.crypto.Wipe.wipe_in_place(mut full_mac)
+    copy_prefix(full_mac.view_of(), spec.tag_len)
+}
+
+priv fn run_aes_cbc_decrypt_raw(
+    key: [u8],
+    iv: [u8; 16],
+    cipher: [u8],
+    pkcs7_unpad: bool,
+) -> Vec<u8> needs { Sys } fails { bloody_jose.JoseError } {
+    if !is_valid_aes_key_len(key.len())
+        || cipher.len() < BJ_AES_BLOCK_LEN
+        || (cipher.len() % BJ_AES_BLOCK_LEN) != 0u64
+        || cipher.len() > bloody_jose.MAX_PLAINTEXT_BYTES + BJ_AES_BLOCK_LEN
+    {
+        fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+    }
+    let tmp: Vec<u8> = std.Vec.zeroed_u8(cipher.len())
+    defer std.crypto.Wipe.wipe_in_place(mut tmp)
+    let written: u64 = 0u64
+    let unpad_flag: u32 = if pkcs7_unpad { 1u32 } else { 0u32 }
+    let rc: i32 = {
+        let dst: [u8] = Vec.slice_mut<u8>(mut tmp, 0u64, cipher.len())
+        Sys.aes_cbc_decrypt(key, iv, cipher, unpad_flag, mut dst, mut written)
+    }
+    if rc != BJ_OK || written > cipher.len() {
+        fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+    }
+    copy_prefix(tmp.view_of(), written)
+}
+
+priv fn run_rsa_sign(
+    scheme: u32,
+    priv_key: bloody_jose.RsaRawPrivate,
+    hash: bloody_jose.HashAlg,
+    msg: [u8],
+) -> Vec<u8> needs { Sys } fails { bloody_jose.JoseError } {
+    let spec: HashSpec = select_hash(hash, false)?
+    let k: u64 = match validate_rsa_private_k(priv_key) {
+        .Some(v) => v,
+        .None => fail bloody_jose.JoseError.new(.JwkInvalid, "invalid RSA private key"),
+    }
+    let sig: Vec<u8> = std.Vec.zeroed_u8(k)
+    errdefer std.crypto.Wipe.wipe_in_place(mut sig)
+    let written: u64 = 0u64
+    let empty: [u8; 0] = []
+    let p: [u8] = opt_bytes_slice(priv_key.p, empty)
+    let q: [u8] = opt_bytes_slice(priv_key.q, empty)
+    let dp: [u8] = opt_bytes_slice(priv_key.dp, empty)
+    let dq: [u8] = opt_bytes_slice(priv_key.dq, empty)
+    let qi: [u8] = opt_bytes_slice(priv_key.qi, empty)
+    let rc: i32 = {
+        let dst: [u8] = Vec.slice_mut<u8>(mut sig, 0u64, k)
+        Sys.rsa_sign(
+            scheme,
+            spec.alg,
+            priv_key.n.view_of(),
+            priv_key.e.view_of(),
+            priv_key.d.view_of(),
+            p,
+            q,
+            dp,
+            dq,
+            qi,
+            msg,
+            mut dst,
+            mut written,
+        )
+    }
+    if rc == BJ_ERR_INVALID_INPUT {
+        fail bloody_jose.JoseError.new(.JwkInvalid, "invalid RSA private key")
+    }
+    if rc != BJ_OK || written != k {
+        fail bloody_jose.JoseError.new(.Generic, "RSA signing failed")
+    }
+    sig
+}
+
+priv fn run_rsa_verify(
+    scheme: u32,
+    pub_key: bloody_jose.RsaRawPublic,
+    hash: bloody_jose.HashAlg,
+    msg: [u8],
+    sig: [u8],
+) -> bool needs { Sys } {
+    let spec: HashSpec = match select_hash_opt(hash, false) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let k: u64 = match validate_rsa_public_k(pub_key) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    if sig.len() != k {
+        return false
+    }
+    Sys.rsa_verify(
+        scheme,
+        spec.alg,
+        pub_key.n.view_of(),
+        pub_key.e.view_of(),
+        msg,
+        sig,
+    ) == 1i32
+}
+
+/// Stateless AWS-LC layer implementing all 25 operations of `bloody_jose.JoseCrypto`.
+///
+/// Wire explicitly with `provide { bloody_jose_awslc.Sys, bloody_jose_awslc.Live }`.
+/// Contains no `default` layer and no fallback to `bloody_jose.PureCrypto`.
+pub layer Live: bloody_jose.JoseCrypto needs { Sys } {
+    fn hmac(hash: bloody_jose.HashAlg, key: [u8], data: [u8]) -> Vec<u8> fails { bloody_jose.JoseError } {
+        let spec: HashSpec = select_hash(hash, false)?
+        run_hmac(spec, key, data)?
+    }
+
+    fn pbkdf2(
+        hash: bloody_jose.HashAlg,
+        password: [u8],
+        salt: [u8],
+        iterations: u32,
+        out_len: u64,
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        let spec: HashSpec = select_hash(hash, false)?
+        if iterations == 0u32 || iterations > BJ_MAX_PBKDF2_ITERATIONS {
+            fail bloody_jose.JoseError.new(.JweInvalid, "invalid PBKDF2 iteration count")
+        }
+        if out_len == 0u64 || out_len > bloody_jose.MAX_PLAINTEXT_BYTES {
+            fail bloody_jose.JoseError.new(.JweInvalid, "invalid PBKDF2 output length")
+        }
+        let out: Vec<u8> = std.Vec.zeroed_u8(out_len)
+        errdefer std.crypto.Wipe.wipe_in_place(mut out)
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut out, 0u64, out_len)
+            Sys.pbkdf2(spec.alg, password, salt, iterations, mut dst)
+        }
+        if rc == BJ_ERR_INVALID_INPUT {
+            fail bloody_jose.JoseError.new(.JweInvalid, "invalid PBKDF2 parameters")
+        }
+        if rc != BJ_OK {
+            fail bloody_jose.JoseError.new(.Generic, "PBKDF2 derivation failed")
+        }
+        out
+    }
+
+    fn aes_gcm_seal(
+        key: [u8],
+        nonce: [u8; 12],
+        aad: [u8],
+        plain: [u8],
+    ) -> (Vec<u8>, [u8; 16]) fails { bloody_jose.JoseError } {
+        if !is_valid_aes_key_len(key.len()) {
+            fail bloody_jose.JoseError.new(.JweInvalid, "invalid AES-GCM key length")
+        }
+        if aad.len() > bloody_jose.MAX_TOKEN_BYTES || plain.len() > bloody_jose.MAX_PLAINTEXT_BYTES {
+            fail bloody_jose.JoseError.new(.JweInvalid, "AES-GCM input exceeds maximum allowed size")
+        }
+        let tag: [u8; 16] = [0u8; 16]
+        errdefer std.mem.volatile_zero_slice(mut tag)
+        if plain.len() == 0u64 {
+            let empty: [u8; 0] = []
+            let rc: i32 = Sys.aes_gcm_seal(key, nonce, aad, plain, mut empty, mut tag)
+            if rc == BJ_ERR_INVALID_INPUT {
+                fail bloody_jose.JoseError.new(.JweInvalid, "invalid AES-GCM parameters")
+            }
+            if rc != BJ_OK {
+                fail bloody_jose.JoseError.new(.Generic, "AES-GCM encryption failed")
+            }
+            return (Vec.new<u8>(), tag)
+        }
+        let cipher: Vec<u8> = std.Vec.zeroed_u8(plain.len())
+        errdefer std.crypto.Wipe.wipe_in_place(mut cipher)
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut cipher, 0u64, plain.len())
+            Sys.aes_gcm_seal(key, nonce, aad, plain, mut dst, mut tag)
+        }
+        if rc == BJ_ERR_INVALID_INPUT {
+            fail bloody_jose.JoseError.new(.JweInvalid, "invalid AES-GCM parameters")
+        }
+        if rc != BJ_OK {
+            fail bloody_jose.JoseError.new(.Generic, "AES-GCM encryption failed")
+        }
+        (cipher, tag)
+    }
+
+    fn aes_gcm_open(
+        key: [u8],
+        nonce: [u8; 12],
+        aad: [u8],
+        cipher: [u8],
+        tag: [u8; 16],
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        if !is_valid_aes_key_len(key.len())
+            || aad.len() > bloody_jose.MAX_TOKEN_BYTES
+            || cipher.len() > bloody_jose.MAX_PLAINTEXT_BYTES
+        {
+            fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+        }
+        if cipher.len() == 0u64 {
+            let empty: [u8; 0] = []
+            let rc: i32 = Sys.aes_gcm_open(key, nonce, aad, cipher, tag, mut empty)
+            if rc != BJ_OK {
+                fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+            }
+            return Vec.new<u8>()
+        }
+        let plain: Vec<u8> = std.Vec.zeroed_u8(cipher.len())
+        errdefer std.crypto.Wipe.wipe_in_place(mut plain)
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut plain, 0u64, cipher.len())
+            Sys.aes_gcm_open(key, nonce, aad, cipher, tag, mut dst)
+        }
+        if rc != BJ_OK {
+            fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+        }
+        plain
+    }
+
+    fn aes_cbc_hmac_encrypt(
+        enc: bloody_jose.ContentEncAlg,
+        cek: [u8],
+        iv: [u8; 16],
+        aad: [u8],
+        plain: [u8],
+    ) -> (Vec<u8>, Vec<u8>) fails { bloody_jose.JoseError } {
+        let spec: CbcHmacSpec = cbc_hmac_spec(enc)?
+        if cek.len() != spec.cek_len
+            || aad.len() > bloody_jose.MAX_TOKEN_BYTES
+            || plain.len() > bloody_jose.MAX_PLAINTEXT_BYTES
+        {
+            fail bloody_jose.JoseError.new(.JweInvalid, "invalid AES-CBC-HMAC input")
+        }
+        let ct_len: u64 = plain.len() + (BJ_AES_BLOCK_LEN - (plain.len() % BJ_AES_BLOCK_LEN))
+        let cipher: Vec<u8> = std.Vec.zeroed_u8(ct_len)
+        errdefer std.crypto.Wipe.wipe_in_place(mut cipher)
+        let written: u64 = 0u64
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut cipher, 0u64, ct_len)
+            Sys.aes_cbc_encrypt(
+                cek[spec.mac_key_len..spec.cek_len],
+                iv,
+                plain,
+                1u32,
+                mut dst,
+                mut written,
+            )
+        }
+        if rc != BJ_OK || written != ct_len {
+            fail bloody_jose.JoseError.new(.Generic, "AES-CBC encryption failed")
+        }
+        let tag: Vec<u8> = compute_cbc_hmac_tag(
+            spec,
+            cek[0u64..spec.mac_key_len],
+            aad,
+            iv,
+            cipher.view_of(),
+        )?
+        (cipher, tag)
+    }
+
+    fn aes_cbc_hmac_decrypt(
+        enc: bloody_jose.ContentEncAlg,
+        cek: [u8],
+        iv: [u8; 16],
+        aad: [u8],
+        cipher: [u8],
+        tag: [u8],
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        let spec: CbcHmacSpec = cbc_hmac_spec(enc)?
+        if cek.len() != spec.cek_len
+            || tag.len() != spec.tag_len
+            || aad.len() > bloody_jose.MAX_TOKEN_BYTES
+            || cipher.len() < BJ_AES_BLOCK_LEN
+            || (cipher.len() % BJ_AES_BLOCK_LEN) != 0u64
+            || cipher.len() > bloody_jose.MAX_PLAINTEXT_BYTES + BJ_AES_BLOCK_LEN
+        {
+            fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+        }
+        // Encrypt-then-MAC: always verify the truncated HMAC tag in constant time before decrypting.
+        let expected_tag: Vec<u8> = try {
+            compute_cbc_hmac_tag(spec, cek[0u64..spec.mac_key_len], aad, iv, cipher)?
+        } catch {
+            bloody_jose.JoseError { .. } => {
+                fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+            },
+        }
+        defer std.crypto.Wipe.wipe_in_place(mut expected_tag)
+        if !bloody_jose.ct_eq_bytes(tag, expected_tag.view_of()) {
+            fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+        }
+        run_aes_cbc_decrypt_raw(cek[spec.mac_key_len..spec.cek_len], iv, cipher, true)?
+    }
+
+    fn aes_cbc_decrypt_raw(
+        key: [u8],
+        iv: [u8; 16],
+        cipher: [u8],
+        pkcs7_unpad: bool,
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        run_aes_cbc_decrypt_raw(key, iv, cipher, pkcs7_unpad)?
+    }
+
+    fn aes_kw_wrap(kek: [u8], cek: [u8]) -> Vec<u8> fails { bloody_jose.JoseError } {
+        if !is_valid_aes_key_len(kek.len()) {
+            fail bloody_jose.JoseError.new(.JweInvalid, "invalid AES-KW KEK length")
+        }
+        if cek.len() < 16u64
+            || (cek.len() % 8u64) != 0u64
+            || cek.len() > bloody_jose.MAX_PLAINTEXT_BYTES
+        {
+            fail bloody_jose.JoseError.new(.JweInvalid, "invalid AES-KW CEK length")
+        }
+        let out_len: u64 = cek.len() + 8u64
+        let out: Vec<u8> = std.Vec.zeroed_u8(out_len)
+        errdefer std.crypto.Wipe.wipe_in_place(mut out)
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut out, 0u64, out_len)
+            Sys.aes_kw_wrap(kek, cek, mut dst)
+        }
+        if rc == BJ_ERR_INVALID_INPUT {
+            fail bloody_jose.JoseError.new(.JweInvalid, "invalid AES-KW parameters")
+        }
+        if rc != BJ_OK {
+            fail bloody_jose.JoseError.new(.Generic, "AES-KW wrap failed")
+        }
+        out
+    }
+
+    fn aes_kw_unwrap(kek: [u8], wrapped: [u8]) -> Vec<u8> fails { bloody_jose.JoseError } {
+        if !is_valid_aes_key_len(kek.len())
+            || wrapped.len() < 24u64
+            || (wrapped.len() % 8u64) != 0u64
+            || wrapped.len() > bloody_jose.MAX_PLAINTEXT_BYTES + 8u64
+        {
+            fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+        }
+        let out_len: u64 = wrapped.len() - 8u64
+        let out: Vec<u8> = std.Vec.zeroed_u8(out_len)
+        errdefer std.crypto.Wipe.wipe_in_place(mut out)
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut out, 0u64, out_len)
+            Sys.aes_kw_unwrap(kek, wrapped, mut dst)
+        }
+        if rc != BJ_OK {
+            fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+        }
+        out
+    }
+
+    fn ed25519_public(seed: [u8; 32]) -> [u8; 32] fails { bloody_jose.JoseError } {
+        let out: [u8; 32] = [0u8; 32]
+        errdefer std.mem.volatile_zero_slice(mut out)
+        let rc: i32 = Sys.ed25519_public(seed, mut out)
+        if rc == BJ_ERR_INVALID_INPUT {
+            fail bloody_jose.JoseError.new(.JwkInvalid, "invalid Ed25519 seed")
+        }
+        if rc != BJ_OK {
+            fail bloody_jose.JoseError.new(.Generic, "Ed25519 public key derivation failed")
+        }
+        out
+    }
+
+    fn ed25519_sign(seed: [u8; 32], msg: [u8]) -> [u8; 64] fails { bloody_jose.JoseError } {
+        let out: [u8; 64] = [0u8; 64]
+        errdefer std.mem.volatile_zero_slice(mut out)
+        let rc: i32 = Sys.ed25519_sign(seed, msg, mut out)
+        if rc == BJ_ERR_INVALID_INPUT {
+            fail bloody_jose.JoseError.new(.JwkInvalid, "invalid Ed25519 seed")
+        }
+        if rc != BJ_OK {
+            fail bloody_jose.JoseError.new(.Generic, "Ed25519 signing failed")
+        }
+        out
+    }
+
+    fn ed25519_verify(pub_key: [u8; 32], msg: [u8], sig: [u8; 64]) -> bool {
+        Sys.ed25519_verify(pub_key, msg, sig) == 1i32
+    }
+
+    fn x25519_public(scalar: [u8; 32]) -> [u8; 32] fails { bloody_jose.JoseError } {
+        let out: [u8; 32] = [0u8; 32]
+        errdefer std.mem.volatile_zero_slice(mut out)
+        if Sys.x25519_public(scalar, mut out) != BJ_OK {
+            fail bloody_jose.JoseError.new(.Generic, "invalid X25519 public key")
+        }
+        out
+    }
+
+    fn x25519_ecdh(scalar: [u8; 32], peer_pub: [u8; 32]) -> [u8; 32] fails { bloody_jose.JoseError } {
+        let out: [u8; 32] = [0u8; 32]
+        errdefer std.mem.volatile_zero_slice(mut out)
+        if Sys.x25519_ecdh(scalar, peer_pub, mut out) != BJ_OK {
+            fail bloody_jose.JoseError.new(.JweDecryptionFailed, "invalid X25519 shared secret")
+        }
+        out
+    }
+
+    fn ec_generate(crv: bloody_jose.EcCurve) -> bloody_jose.EcRawKeyPair fails { bloody_jose.JoseError } {
+        let spec: CurveSpec = curve_spec(crv)
+        let priv_d: Vec<u8> = std.Vec.zeroed_u8(spec.coord_len)
+        let pub_x: Vec<u8> = std.Vec.zeroed_u8(spec.coord_len)
+        let pub_y: Vec<u8> = std.Vec.zeroed_u8(spec.coord_len)
+        errdefer std.crypto.Wipe.wipe_in_place(mut priv_d)
+        errdefer std.crypto.Wipe.wipe_in_place(mut pub_x)
+        errdefer std.crypto.Wipe.wipe_in_place(mut pub_y)
+        let rc: i32 = {
+            let d_dst: [u8] = Vec.slice_mut<u8>(mut priv_d, 0u64, spec.coord_len)
+            let x_dst: [u8] = Vec.slice_mut<u8>(mut pub_x, 0u64, spec.coord_len)
+            let y_dst: [u8] = Vec.slice_mut<u8>(mut pub_y, 0u64, spec.coord_len)
+            Sys.ec_generate(spec.id, mut d_dst, mut x_dst, mut y_dst)
+        }
+        if rc != BJ_OK {
+            fail bloody_jose.JoseError.new(.Generic, "EC key generation failed")
+        }
+        bloody_jose.EcRawKeyPair {
+            priv_d: priv_d,
+            pub_x: pub_x,
+            pub_y: pub_y,
+        }
+    }
+
+    fn ec_sign(
+        crv: bloody_jose.EcCurve,
+        priv_d: [u8],
+        hash: bloody_jose.HashAlg,
+        msg: [u8],
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        let h_spec: HashSpec = select_hash(hash, false)?
+        let c_spec: CurveSpec = curve_spec(crv)
+        if priv_d.len() != c_spec.coord_len {
+            fail bloody_jose.JoseError.new(.JwkInvalid, "invalid EC private key length")
+        }
+        let sig_len: u64 = c_spec.coord_len * 2u64
+        let sig: Vec<u8> = std.Vec.zeroed_u8(sig_len)
+        errdefer std.crypto.Wipe.wipe_in_place(mut sig)
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut sig, 0u64, sig_len)
+            Sys.ec_sign(c_spec.id, priv_d, h_spec.alg, msg, mut dst)
+        }
+        if rc == BJ_ERR_INVALID_INPUT {
+            fail bloody_jose.JoseError.new(.JwkInvalid, "invalid EC private key")
+        }
+        if rc != BJ_OK {
+            fail bloody_jose.JoseError.new(.Generic, "ECDSA signing failed")
+        }
+        sig
+    }
+
+    fn ec_verify(
+        crv: bloody_jose.EcCurve,
+        pub_x: [u8],
+        pub_y: [u8],
+        hash: bloody_jose.HashAlg,
+        msg: [u8],
+        sig: [u8],
+    ) -> bool {
+        let h_spec: HashSpec = match select_hash_opt(hash, false) {
+            .Some(v) => v,
+            .None => return false,
+        }
+        let c_spec: CurveSpec = curve_spec(crv)
+        if pub_x.len() != c_spec.coord_len
+            || pub_y.len() != c_spec.coord_len
+            || sig.len() != c_spec.coord_len * 2u64
+        {
+            return false
+        }
+        Sys.ec_verify(c_spec.id, pub_x, pub_y, h_spec.alg, msg, sig) == 1i32
+    }
+
+    fn ec_ecdh(
+        crv: bloody_jose.EcCurve,
+        priv_d: [u8],
+        peer_x: [u8],
+        peer_y: [u8],
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        let c_spec: CurveSpec = curve_spec(crv)
+        if priv_d.len() != c_spec.coord_len
+            || peer_x.len() != c_spec.coord_len
+            || peer_y.len() != c_spec.coord_len
+        {
+            fail bloody_jose.JoseError.new(.JweDecryptionFailed, "invalid ECDH key length")
+        }
+        let shared: Vec<u8> = std.Vec.zeroed_u8(c_spec.coord_len)
+        errdefer std.crypto.Wipe.wipe_in_place(mut shared)
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut shared, 0u64, c_spec.coord_len)
+            Sys.ec_ecdh(c_spec.id, priv_d, peer_x, peer_y, mut dst)
+        }
+        if rc != BJ_OK {
+            fail bloody_jose.JoseError.new(.JweDecryptionFailed, "ECDH derivation failed")
+        }
+        shared
+    }
+
+    fn rsa_generate(modulus_bits: u64) -> bloody_jose.RsaRawKeyPair fails { bloody_jose.JoseError } {
+        if modulus_bits < bloody_jose.MIN_RSA_MODULUS_BITS
+            || modulus_bits > BJ_MAX_RSA_BITS
+            || (modulus_bits % 128u64) != 0u64
+        {
+            fail bloody_jose.JoseError.new(.NotSupported, "unsupported RSA modulus length")
+        }
+        let k: u64 = modulus_bits / 8u64
+        let half_k: u64 = k / 2u64
+        let e_cap: u64 = 8u64
+        let n_buf: Vec<u8> = std.Vec.zeroed_u8(k)
+        let e_buf: Vec<u8> = std.Vec.zeroed_u8(e_cap)
+        let d_buf: Vec<u8> = std.Vec.zeroed_u8(k)
+        let p_buf: Vec<u8> = std.Vec.zeroed_u8(half_k)
+        let q_buf: Vec<u8> = std.Vec.zeroed_u8(half_k)
+        let dp_buf: Vec<u8> = std.Vec.zeroed_u8(half_k)
+        let dq_buf: Vec<u8> = std.Vec.zeroed_u8(half_k)
+        let qi_buf: Vec<u8> = std.Vec.zeroed_u8(half_k)
+        defer std.crypto.Wipe.wipe_in_place(mut n_buf)
+        defer std.crypto.Wipe.wipe_in_place(mut e_buf)
+        defer std.crypto.Wipe.wipe_in_place(mut d_buf)
+        defer std.crypto.Wipe.wipe_in_place(mut p_buf)
+        defer std.crypto.Wipe.wipe_in_place(mut q_buf)
+        defer std.crypto.Wipe.wipe_in_place(mut dp_buf)
+        defer std.crypto.Wipe.wipe_in_place(mut dq_buf)
+        defer std.crypto.Wipe.wipe_in_place(mut qi_buf)
+        let lens: RsaKeyLens = empty_rsa_key_lens()
+        let rc: i32 = {
+            let n_dst: [u8] = Vec.slice_mut<u8>(mut n_buf, 0u64, k)
+            let e_dst: [u8] = Vec.slice_mut<u8>(mut e_buf, 0u64, e_cap)
+            let d_dst: [u8] = Vec.slice_mut<u8>(mut d_buf, 0u64, k)
+            let p_dst: [u8] = Vec.slice_mut<u8>(mut p_buf, 0u64, half_k)
+            let q_dst: [u8] = Vec.slice_mut<u8>(mut q_buf, 0u64, half_k)
+            let dp_dst: [u8] = Vec.slice_mut<u8>(mut dp_buf, 0u64, half_k)
+            let dq_dst: [u8] = Vec.slice_mut<u8>(mut dq_buf, 0u64, half_k)
+            let qi_dst: [u8] = Vec.slice_mut<u8>(mut qi_buf, 0u64, half_k)
+            Sys.rsa_generate(
+                modulus_bits.to_u32(),
+                mut n_dst,
+                mut e_dst,
+                mut d_dst,
+                mut p_dst,
+                mut q_dst,
+                mut dp_dst,
+                mut dq_dst,
+                mut qi_dst,
+                mut lens,
+            )
+        }
+        if rc != BJ_OK
+            || lens.n_len == 0u64 || lens.n_len > k
+            || lens.e_len == 0u64 || lens.e_len > e_cap
+            || lens.d_len == 0u64 || lens.d_len > k
+            || lens.p_len == 0u64 || lens.p_len > half_k
+            || lens.q_len == 0u64 || lens.q_len > half_k
+            || lens.dp_len == 0u64 || lens.dp_len > half_k
+            || lens.dq_len == 0u64 || lens.dq_len > half_k
+            || lens.qi_len == 0u64 || lens.qi_len > half_k
+        {
+            fail bloody_jose.JoseError.new(.Generic, "RSA key generation failed")
+        }
+        let n: Vec<u8> = copy_prefix(n_buf.view_of(), lens.n_len)
+        let e: Vec<u8> = copy_prefix(e_buf.view_of(), lens.e_len)
+        let d: Vec<u8> = copy_prefix(d_buf.view_of(), lens.d_len)
+        let p: Vec<u8> = copy_prefix(p_buf.view_of(), lens.p_len)
+        let q: Vec<u8> = copy_prefix(q_buf.view_of(), lens.q_len)
+        let dp: Vec<u8> = copy_prefix(dp_buf.view_of(), lens.dp_len)
+        let dq: Vec<u8> = copy_prefix(dq_buf.view_of(), lens.dq_len)
+        let qi: Vec<u8> = copy_prefix(qi_buf.view_of(), lens.qi_len)
+        bloody_jose.RsaRawKeyPair {
+            public_key: bloody_jose.RsaRawPublic {
+                n: n.clone(),
+                e: e.clone(),
+            },
+            private_key: bloody_jose.RsaRawPrivate {
+                n: n,
+                e: e,
+                d: d,
+                p: .Some(p),
+                q: .Some(q),
+                dp: .Some(dp),
+                dq: .Some(dq),
+                qi: .Some(qi),
+            },
+        }
+    }
+
+    fn rsa_sign_pkcs1(
+        priv_key: bloody_jose.RsaRawPrivate,
+        hash: bloody_jose.HashAlg,
+        msg: [u8],
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        run_rsa_sign(BJ_RSA_PKCS1_V15, priv_key, hash, msg)?
+    }
+
+    fn rsa_verify_pkcs1(
+        pub_key: bloody_jose.RsaRawPublic,
+        hash: bloody_jose.HashAlg,
+        msg: [u8],
+        sig: [u8],
+    ) -> bool {
+        run_rsa_verify(BJ_RSA_PKCS1_V15, pub_key, hash, msg, sig)
+    }
+
+    fn rsa_sign_pss(
+        priv_key: bloody_jose.RsaRawPrivate,
+        hash: bloody_jose.HashAlg,
+        msg: [u8],
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        run_rsa_sign(BJ_RSA_PSS, priv_key, hash, msg)?
+    }
+
+    fn rsa_verify_pss(
+        pub_key: bloody_jose.RsaRawPublic,
+        hash: bloody_jose.HashAlg,
+        msg: [u8],
+        sig: [u8],
+    ) -> bool {
+        run_rsa_verify(BJ_RSA_PSS, pub_key, hash, msg, sig)
+    }
+
+    fn rsa_oaep_encrypt(
+        pub_key: bloody_jose.RsaRawPublic,
+        hash: bloody_jose.HashAlg,
+        plain: [u8],
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        let spec: HashSpec = select_hash(hash, true)?
+        let k: u64 = match validate_rsa_public_k(pub_key) {
+            .Some(v) => v,
+            .None => fail bloody_jose.JoseError.new(.JwkInvalid, "invalid RSA public key"),
+        }
+        if k < 2u64 * spec.digest_len + 2u64 || plain.len() > k - 2u64 * spec.digest_len - 2u64 {
+            fail bloody_jose.JoseError.new(.JweInvalid, "plaintext too long for RSA-OAEP")
+        }
+        let ct: Vec<u8> = std.Vec.zeroed_u8(k)
+        errdefer std.crypto.Wipe.wipe_in_place(mut ct)
+        let written: u64 = 0u64
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut ct, 0u64, k)
+            Sys.rsa_oaep_encrypt(
+                spec.alg,
+                pub_key.n.view_of(),
+                pub_key.e.view_of(),
+                plain,
+                mut dst,
+                mut written,
+            )
+        }
+        if rc == BJ_ERR_INVALID_INPUT {
+            fail bloody_jose.JoseError.new(.JweInvalid, "invalid RSA-OAEP parameters")
+        }
+        if rc != BJ_OK || written != k {
+            fail bloody_jose.JoseError.new(.Generic, "RSA-OAEP encryption failed")
+        }
+        ct
+    }
+
+    fn rsa_oaep_decrypt(
+        priv_key: bloody_jose.RsaRawPrivate,
+        hash: bloody_jose.HashAlg,
+        cipher: [u8],
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        let spec: HashSpec = select_hash(hash, true)?
+        let k: u64 = match validate_rsa_private_k(priv_key) {
+            .Some(v) => v,
+            .None => fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed"),
+        }
+        if k < 2u64 * spec.digest_len + 2u64 || cipher.len() != k {
+            fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+        }
+        // Always pass a full k-byte output buffer so out_pt_cap never leaks plaintext length.
+        let tmp: Vec<u8> = std.Vec.zeroed_u8(k)
+        defer std.crypto.Wipe.wipe_in_place(mut tmp)
+        let written: u64 = 0u64
+        let empty: [u8; 0] = []
+        let p: [u8] = opt_bytes_slice(priv_key.p, empty)
+        let q: [u8] = opt_bytes_slice(priv_key.q, empty)
+        let dp: [u8] = opt_bytes_slice(priv_key.dp, empty)
+        let dq: [u8] = opt_bytes_slice(priv_key.dq, empty)
+        let qi: [u8] = opt_bytes_slice(priv_key.qi, empty)
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut tmp, 0u64, k)
+            Sys.rsa_oaep_decrypt(
+                spec.alg,
+                priv_key.n.view_of(),
+                priv_key.e.view_of(),
+                priv_key.d.view_of(),
+                p,
+                q,
+                dp,
+                dq,
+                qi,
+                cipher,
+                mut dst,
+                mut written,
+            )
+        }
+        if rc != BJ_OK || written > k {
+            fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
+        }
+        copy_prefix(tmp.view_of(), written)
+    }
+}

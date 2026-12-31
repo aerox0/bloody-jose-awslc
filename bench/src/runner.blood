@@ -1,0 +1,324 @@
+namespace bloody_jose_awslc_bench
+
+priv const BENCH_ISS: str = "https://issuer.example.com"
+priv const BENCH_AUD: str = "https://api.example.com"
+priv const BENCH_SUB: str = "user-1234567890"
+priv const BENCH_IAT: i64 = 1_767_225_600
+priv const BENCH_EXP: i64 = 1_767_229_200
+priv const BENCH_NOW: i64 = 1_767_226_200
+priv const TARGET_NS: u64 = 500_000_000u64
+
+priv fn make_verify_opts(alg: str) -> bloody_jose.JwtVerifyOptions {
+    let algs: Vec<str> = Vec.new<str>()
+    algs.push(alg.clone())
+    let iss: Vec<str> = Vec.new<str>()
+    iss.push(BENCH_ISS.clone())
+    let aud: Vec<str> = Vec.new<str>()
+    aud.push(BENCH_AUD.clone())
+    bloody_jose.JwtVerifyOptions {
+        verify: bloody_jose.VerifyOptions {
+            algorithms: .Some(algs),
+            ..bloody_jose.VerifyOptions.default()
+        },
+        claims: bloody_jose.JwtClaimOptions {
+            issuer: .Some(iss),
+            audience: .Some(aud),
+            current_date: .Some(BENCH_NOW),
+            ..bloody_jose.JwtClaimOptions.default()
+        },
+    }
+}
+
+priv fn make_decrypt_opts(alg: str, enc: str) -> bloody_jose.JwtDecryptOptions {
+    let algs: Vec<str> = Vec.new<str>()
+    algs.push(alg.clone())
+    let encs: Vec<str> = Vec.new<str>()
+    encs.push(enc.clone())
+    let iss: Vec<str> = Vec.new<str>()
+    iss.push(BENCH_ISS.clone())
+    let aud: Vec<str> = Vec.new<str>()
+    aud.push(BENCH_AUD.clone())
+    bloody_jose.JwtDecryptOptions {
+        decrypt: bloody_jose.DecryptOptions {
+            key_management_algorithms: .Some(algs),
+            content_encryption_algorithms: .Some(encs),
+            ..bloody_jose.DecryptOptions.default()
+        },
+        claims: bloody_jose.JwtClaimOptions {
+            issuer: .Some(iss),
+            audience: .Some(aud),
+            current_date: .Some(BENCH_NOW),
+            ..bloody_jose.JwtClaimOptions.default()
+        },
+    }
+}
+
+priv fn make_sign_jwt(hdr: bloody_jose.JwsHeader) -> bloody_jose.SignJwt {
+    let b: bloody_jose.SignJwt = bloody_jose.SignJwt.new()
+    b.set_protected_header(hdr)
+    b.set_subject(BENCH_SUB)
+    b.set_issuer(BENCH_ISS)
+    b.set_audience(BENCH_AUD)
+    b.set_issued_at_secs(BENCH_IAT)
+    b.set_expiration_time(BENCH_EXP)
+    b
+}
+
+priv fn make_encrypt_jwt(hdr: bloody_jose.JweHeader) -> bloody_jose.EncryptJwt {
+    let b: bloody_jose.EncryptJwt = bloody_jose.EncryptJwt.new()
+    b.set_protected_header(hdr)
+    b.set_subject(BENCH_SUB)
+    b.set_issuer(BENCH_ISS)
+    b.set_audience(BENCH_AUD)
+    b.set_issued_at_secs(BENCH_IAT)
+    b.set_expiration_time(BENCH_EXP)
+    b
+}
+
+priv fn make_jwe_header(alg: str, enc: str) -> bloody_jose.JweHeader {
+    let hdr: bloody_jose.JweHeader = bloody_jose.JweHeader.new()
+    hdr.alg = .Some(alg.clone())
+    hdr.enc = .Some(enc.clone())
+    hdr
+}
+
+priv fn emit_result(
+    engine: str,
+    name: str,
+    mut samples: Vec<u64>,
+    total_ns: u64,
+    sink: u64,
+) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.Vec.sort_u64(mut samples)
+    let n: u64 = samples.len()
+    let p50: u64 = samples[n / 2u64]
+    let p99_idx: u64 = (n * 99u64) / 100u64
+    if p99_idx >= n {
+        p99_idx = n - 1u64
+    }
+    let p99: u64 = samples[p99_idx]
+    let _kept: u64 = std.u64.black_box(sink)
+    let line: str = "{\"engine\":\"${engine}\",\"name\":\"${name}\",\"iters\":${n},\"total_ns\":${total_ns},\"p50_ns\":${p50},\"p99_ns\":${p99}}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
+}
+
+priv fn run_jws_roundtrip(
+    engine: str,
+    name: str,
+    alg: str,
+    sign_key: bloody_jose.Key,
+    verify_key: bloody_jose.Key,
+    warmup: u64,
+    min_iters: u64,
+    max_iters: u64,
+) needs { bloody_jose.JoseCrypto, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { bloody_jose.JoseError, std.sys.IoError } {
+    let hdr: bloody_jose.JwsHeader = bloody_jose.JwsHeader.with_alg(alg)
+    let vopts: bloody_jose.JwtVerifyOptions = make_verify_opts(alg)
+    let sink: u64 = 0u64
+
+    let w: u64 = 0u64
+    while w < warmup {
+        let tok: str = make_sign_jwt(hdr.clone()).sign(sign_key.clone())?
+        let res: bloody_jose.JwtVerifyResult = bloody_jose.jwt_verify(tok, verify_key.clone(), vopts)?
+        sink = sink ^ tok.len ^ key_material_tag(res.key)
+        w += 1u64
+    }
+
+    let samples: Vec<u64> = Vec.with_capacity<u64>(max_iters)
+    let total_ns: u64 = 0u64
+    let i: u64 = 0u64
+    while i < max_iters && (i < min_iters || total_ns < TARGET_NS) {
+        let t0: u64 = std.perf.now_ns()
+        let tok: str = make_sign_jwt(hdr.clone()).sign(sign_key.clone())?
+        let res: bloody_jose.JwtVerifyResult = bloody_jose.jwt_verify(tok, verify_key.clone(), vopts)?
+        let dt: u64 = std.perf.now_ns() - t0
+        sink = sink ^ tok.len ^ key_material_tag(res.key)
+        samples.push(dt)
+        total_ns += dt
+        i += 1u64
+    }
+    emit_result(engine, name, mut samples, total_ns, sink)?
+}
+
+priv fn run_jwe_roundtrip(
+    engine: str,
+    name: str,
+    alg: str,
+    enc: str,
+    enc_key: bloody_jose.Key,
+    dec_key: bloody_jose.Key,
+    warmup: u64,
+    min_iters: u64,
+    max_iters: u64,
+) needs { bloody_jose.JoseCrypto, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { bloody_jose.JoseError, std.sys.IoError } {
+    let hdr: bloody_jose.JweHeader = make_jwe_header(alg, enc)
+    let dopts: bloody_jose.JwtDecryptOptions = make_decrypt_opts(alg, enc)
+    let sink: u64 = 0u64
+
+    let w: u64 = 0u64
+    while w < warmup {
+        let tok: str = make_encrypt_jwt(hdr.clone()).encrypt(enc_key.clone())?
+        let res: bloody_jose.JwtDecryptResult = bloody_jose.jwt_decrypt(tok, dec_key.clone(), dopts)?
+        sink = sink ^ tok.len ^ key_material_tag(res.key)
+        w += 1u64
+    }
+
+    let samples: Vec<u64> = Vec.with_capacity<u64>(max_iters)
+    let total_ns: u64 = 0u64
+    let i: u64 = 0u64
+    while i < max_iters && (i < min_iters || total_ns < TARGET_NS) {
+        let t0: u64 = std.perf.now_ns()
+        let tok: str = make_encrypt_jwt(hdr.clone()).encrypt(enc_key.clone())?
+        let res: bloody_jose.JwtDecryptResult = bloody_jose.jwt_decrypt(tok, dec_key.clone(), dopts)?
+        let dt: u64 = std.perf.now_ns() - t0
+        sink = sink ^ tok.len ^ key_material_tag(res.key)
+        samples.push(dt)
+        total_ns += dt
+        i += 1u64
+    }
+    emit_result(engine, name, mut samples, total_ns, sink)?
+}
+
+priv fn key_material_tag(key: bloody_jose.Key) -> u64 {
+    match key.material {
+        .Symmetric { bytes } => bytes.len(),
+        .RsaPublic { key: r } => r.n.len(),
+        .RsaPrivate { key: r } => r.n.len(),
+        .EcPublic { x, .. } => x.len(),
+        .EcPrivate { x, .. } => x.len(),
+        .OkpPublic { .. } => 32u64,
+        .OkpPrivate { .. } => 64u64,
+    }
+}
+
+priv fn run_local_jwks_verify(
+    engine: str,
+    warmup: u64,
+    min_iters: u64,
+    max_iters: u64,
+) needs { bloody_jose.JoseCrypto, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { bloody_jose.JoseError, std.sys.IoError } {
+    let jwks_json: str = "{\"keys\":["
+    let target_priv: Option<bloody_jose.Key> = .None
+    let idx: u64 = 0u64
+    while idx < 10u64 {
+        let kp: bloody_jose.KeyPair = bloody_jose.generate_key_pair(
+            "ES256",
+            bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .None },
+        )?
+        let kid: str = "k-${idx}"
+        let pub_k: bloody_jose.Key = kp.public_key
+        pub_k.kid = .Some(kid.clone())
+        pub_k.use_ = .Some("sig".clone())
+        let jwk_str: str = bloody_jose.export_jwk(pub_k)?
+        if idx > 0u64 {
+            jwks_json = "${jwks_json},"
+        }
+        jwks_json = "${jwks_json}${jwk_str}"
+        if idx == 7u64 {
+            let pk: bloody_jose.Key = kp.private_key
+            pk.kid = .Some(kid.clone())
+            target_priv = .Some(pk)
+        }
+        idx += 1u64
+    }
+    jwks_json = "${jwks_json}]}"
+
+    let jwks: bloody_jose.LocalJwkSet = bloody_jose.create_local_jwk_set(jwks_json)?
+    let sign_key: bloody_jose.Key = match target_priv {
+        .Some(k) => k,
+        .None => fail bloody_jose.JoseError.new(.Generic, "missing target JWKS signing key"),
+    }
+    let hdr: bloody_jose.JwsHeader = bloody_jose.JwsHeader.with_alg("ES256")
+    hdr.kid = .Some("k-7".clone())
+    let token: str = make_sign_jwt(hdr).sign(sign_key)?
+    let vopts: bloody_jose.JwtVerifyOptions = make_verify_opts("ES256")
+    let sink: u64 = 0u64
+
+    let w: u64 = 0u64
+    while w < warmup {
+        let res: bloody_jose.JwtVerifyResult = bloody_jose.jwt_verify_jwks(token, jwks, vopts)?
+        sink = sink ^ key_material_tag(res.key)
+        w += 1u64
+    }
+
+    let samples: Vec<u64> = Vec.with_capacity<u64>(max_iters)
+    let total_ns: u64 = 0u64
+    let i: u64 = 0u64
+    while i < max_iters && (i < min_iters || total_ns < TARGET_NS) {
+        let t0: u64 = std.perf.now_ns()
+        let res: bloody_jose.JwtVerifyResult = bloody_jose.jwt_verify_jwks(token, jwks, vopts)?
+        let dt: u64 = std.perf.now_ns() - t0
+        sink = sink ^ key_material_tag(res.key)
+        samples.push(dt)
+        total_ns += dt
+        i += 1u64
+    }
+    emit_result(engine, "LocalJwkSet (10 ES256) jwtVerify", mut samples, total_ns, sink)?
+}
+
+priv fn run_all(engine: str) needs { bloody_jose.JoseCrypto, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { bloody_jose.JoseError, std.sys.IoError } {
+    // Symmetric secrets
+    let hs256_key: bloody_jose.Key = bloody_jose.generate_secret("HS256")?
+    let gcm256_dir_key: bloody_jose.Key = bloody_jose.generate_secret("A256GCM")?
+    let cbc512_dir_key: bloody_jose.Key = bloody_jose.generate_secret("A256CBC-HS512")?
+    let a256kw_key: bloody_jose.Key = bloody_jose.generate_secret("A256KW")?
+
+    // Asymmetric key pairs (generated once outside timing loops)
+    let ed_kp: bloody_jose.KeyPair = bloody_jose.generate_key_pair(
+        "EdDSA",
+        bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .None },
+    )?
+    let es256_kp: bloody_jose.KeyPair = bloody_jose.generate_key_pair(
+        "ES256",
+        bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .None },
+    )?
+    let rs256_kp: bloody_jose.KeyPair = bloody_jose.generate_key_pair(
+        "RS256",
+        bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .None },
+    )?
+    let ps256_kp: bloody_jose.KeyPair = bloody_jose.generate_key_pair(
+        "PS256",
+        bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .None },
+    )?
+    let rsa_oaep_kp: bloody_jose.KeyPair = bloody_jose.generate_key_pair(
+        "RSA-OAEP-256",
+        bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .None },
+    )?
+    let ecdh_kp: bloody_jose.KeyPair = bloody_jose.generate_key_pair(
+        "ECDH-ES+A256KW",
+        bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .Some("P-256") },
+    )?
+
+    // SignJWT + jwtVerify
+    run_jws_roundtrip(engine, "SignJWT+jwtVerify HS256", "HS256", hs256_key.clone(), hs256_key.clone(), 100u64, 500u64, 20_000u64)?
+    run_jws_roundtrip(engine, "SignJWT+jwtVerify EdDSA", "EdDSA", ed_kp.private_key, ed_kp.public_key, 100u64, 500u64, 20_000u64)?
+    run_jws_roundtrip(engine, "SignJWT+jwtVerify ES256", "ES256", es256_kp.private_key, es256_kp.public_key, 20u64, 100u64, 5_000u64)?
+    run_jws_roundtrip(engine, "SignJWT+jwtVerify RS256", "RS256", rs256_kp.private_key, rs256_kp.public_key, 10u64, 50u64, 2_000u64)?
+    run_jws_roundtrip(engine, "SignJWT+jwtVerify PS256", "PS256", ps256_kp.private_key, ps256_kp.public_key, 10u64, 50u64, 2_000u64)?
+
+    // LocalJwkSet (10 keys) jwtVerify
+    run_local_jwks_verify(engine, 20u64, 100u64, 5_000u64)?
+
+    // EncryptJWT + jwtDecrypt
+    run_jwe_roundtrip(engine, "EncryptJWT+jwtDecrypt dir+A256GCM", "dir", "A256GCM", gcm256_dir_key.clone(), gcm256_dir_key.clone(), 100u64, 500u64, 20_000u64)?
+    run_jwe_roundtrip(engine, "EncryptJWT+jwtDecrypt dir+A256CBC-HS512", "dir", "A256CBC-HS512", cbc512_dir_key.clone(), cbc512_dir_key.clone(), 100u64, 500u64, 20_000u64)?
+    run_jwe_roundtrip(engine, "EncryptJWT+jwtDecrypt A256KW+A256GCM", "A256KW", "A256GCM", a256kw_key.clone(), a256kw_key.clone(), 100u64, 500u64, 20_000u64)?
+    run_jwe_roundtrip(engine, "EncryptJWT+jwtDecrypt RSA-OAEP-256+A256GCM", "RSA-OAEP-256", "A256GCM", rsa_oaep_kp.public_key, rsa_oaep_kp.private_key, 10u64, 50u64, 2_000u64)?
+    run_jwe_roundtrip(engine, "EncryptJWT+jwtDecrypt ECDH-ES+A256KW+A256GCM", "ECDH-ES+A256KW", "A256GCM", ecdh_kp.public_key, ecdh_kp.private_key, 20u64, 100u64, 5_000u64)?
+}
+
+pub fn run_benchmarks(engine: str) -> u8 needs { bloody_jose.JoseCrypto, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    try {
+        run_all(engine)?
+        0u8
+    } catch {
+        bloody_jose.JoseError { code, message, .. } => {
+            std.sys.Stdio.eprintln("${engine}: ${code.as_str()}: ${message}")
+            1u8
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("${engine}: io error")
+            1u8
+        },
+    }
+}

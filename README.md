@@ -1,0 +1,82 @@
+# bloody-jose-awslc
+
+Optional native **AWS-LC** `JoseCrypto` backend for [**`bloody-jose`**](https://github.com/aerox0/bloody-jose) targeting **Blood `0.0.28`**.
+
+Links Blood `0.0.28`'s pinned, symbol-prefixed `anomalyco/awslc` (`v5.19.0-1`) static archives (`libanomaly_awslc_crypto`) through a stateless C11 shim ([`jose_shim.c`](jose_shim.c)) with **22 `blood_jose_*` symbols** and **zero `std.Unsafe`**, so it coexists cleanly in the same binary with `crypto.awslc` and `tls.awslc`.
+
+> **When do you need this package?** `bloody-jose` already supports Blood's built-in `crypto.awslc` for `HS*`, `EdDSA`/`Ed25519`, `A128GCM`/`A256GCM` (`A128GCMKW`/`A256GCMKW`), and `PBES2-HS256+A128KW` with no extra repository. Install **`bloody-jose-awslc`** when you also want AWS-LC acceleration for **RSA** (`RS*`, `PS*`, `RSA-OAEP*`), **NIST EC** (`P-256`/`P-384`/`P-521`), **`X25519`**, **`AES-CBC`** (`A*CBC-HS*`), **`AES-KW`** (`A128KW`/`A192KW`/`A256KW`), **`A192GCM`**, and **`PBES2-HS384`/`512`**.
+
+> **Trust boundary & status:** `bloody_jose_awslc` declares `allow_ffi: true` and runs native C/assembly from pinned `anomalyco/awslc` (`v5.19.0-1`) archives. It declares `caps: [.Clock, .Random]` solely so its `bloody_jose` dependency fits under its capability ceiling; the shim itself never reads clocks or `std.sys.Random`, calls `ERR_clear_error()` on entry and exit, and cleanses secret buffers with `OPENSSL_cleanse`.
+
+## Install
+
+Install directly from the repo root (no `--path` flag required):
+
+```sh
+blood pkg add github:aerox0/bloody-jose@v0.1.0 --name bloody_jose --caps Clock,Random
+blood pkg add github:aerox0/bloody-jose-awslc@v0.1.0 --name bloody_jose_awslc --allow-ffi --caps Clock,Random
+```
+
+## Wiring
+
+```blood
+provide {
+    std.sys.Host,
+    bloody_jose_awslc.Sys,
+    bloody_jose_awslc.Live,
+} {
+    let key: bloody_jose.Key = bloody_jose.generate_secret("A256KW")?
+    let jwe: str = bloody_jose.compact_encrypt(plaintext, hdr, key.clone())?
+    let _out: bloody_jose.DecryptResult = bloody_jose.compact_decrypt(
+        jwe,
+        key,
+        bloody_jose.DecryptOptions.default(),
+    )?
+}
+```
+
+For full `bloody-jose` API docs and `tls.awslc` + `bloody-jose-http` wiring, see [`aerox0/bloody-jose`](https://github.com/aerox0/bloody-jose#wiring-examples).
+
+## Performance
+
+Measured sequentially (`--release`, Linux `7.0.12-1-pve` x86_64, `AMD Ryzen 9 8945HS`, Blood `0.0.28` / `clang-17`, Bun `1.5.0`, Node `v26.15.1`, `jose@6.3.1`):
+
+| Workload | `PureCrypto` | `bloody_jose_awslc` | vs Pure | vs `jose` (Bun) | vs `jose` (Node) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `SignJWT+jwtVerify HS256` | 458,507 ops/s | 406,907 ops/s | 0.89x | **10.8x** | **15.5x** |
+| `SignJWT+jwtVerify EdDSA` | 24,570 ops/s | 24,900 ops/s | 1.01x | **1.94x** | **3.58x** |
+| `SignJWT+jwtVerify ES256` | 827.7 ops/s | 19,896 ops/s | **24.0x** | **1.62x** | **2.01x** |
+| `SignJWT+jwtVerify RS256` | 604.4 ops/s | 1,802 ops/s | **2.98x** | 0.89x | 0.42x |
+| `SignJWT+jwtVerify PS256` | 595.7 ops/s | 1,813 ops/s | **3.04x** | 0.85x | 0.43x |
+| `LocalJwkSet (10 ES256) jwtVerify` | 1,445 ops/s | 25,958 ops/s | **18.0x** | **1.37x** | **1.76x** |
+| `EncryptJWT+jwtDecrypt dir+A256GCM` | 256,899 ops/s | 261,312 ops/s | 1.02x | **7.92x** | **11.5x** |
+| `EncryptJWT+jwtDecrypt dir+A256CBC-HS512` | 5,953 ops/s | 169,682 ops/s | **28.5x** | **14.0x** | **23.1x** |
+| `EncryptJWT+jwtDecrypt A256KW+A256GCM` | 2,057 ops/s | 188,904 ops/s | **91.8x** | **7.12x** | **20.3x** |
+| `EncryptJWT+jwtDecrypt RSA-OAEP-256+A256GCM` | 605.8 ops/s | 1,801 ops/s | **2.97x** | 0.93x | 0.54x |
+| `EncryptJWT+jwtDecrypt ECDH-ES+A256KW+A256GCM` | 509.4 ops/s | 12,461 ops/s | **24.5x** | **2.34x** | **4.69x** |
+
+*`jose_shim.c` is intentionally stateless: it reconstructs `RSA_new_private_key(...)` and runs `RSA_check_key` on every RSA private-key call, unlike Node's cached `KeyObject`. On `HS256`, `PureCrypto` edges out `bloody_jose_awslc` because `crypto.Unaudited` avoids crossing the C FFI boundary.*
+
+## Verification
+
+```sh
+blood check
+blood test
+blood build probe -o .blood/bloody_jose_probe_awslc
+blood build --release bench
+
+# Run bloody-jose's jose@6.3.1 differential compat suite against this backend
+(cd ../bloody-jose/compat && BLOODY_JOSE_PROBE_BIN=../../bloody-jose-awslc/.blood/bloody_jose_probe_awslc bun test)
+```
+
+## Layout
+
+- `package.blood` — root `bloody_jose_awslc` library manifest (`allow_ffi: true`, 22 `blood_jose_*` symbols, 8 pinned `anomalyco/awslc` `v5.19.0-1` archives)
+- `jose_shim.c` — stateless C11 shim over `libanomaly_awslc_crypto`
+- `src/` — `sys.blood`, `live.blood`, `awslc_tests.blood`
+- `probe/` — `bloody_jose_awslc_probe` NDJSON RPC probe for `bloody-jose/compat`
+- `bench/` — `bloody_jose_awslc_bench` 11-workload benchmark binary
+
+## License
+
+MIT — see [LICENSE](LICENSE).

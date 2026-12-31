@@ -1,0 +1,11 @@
+namespace bloody_jose_awslc_bench
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        bloody_jose_awslc.Sys,
+        bloody_jose_awslc.Live,
+    } {
+        run_benchmarks("bloody-jose (AWS-LC)")
+    }
+}
