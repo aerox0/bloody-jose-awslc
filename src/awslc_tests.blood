@@ -1416,3 +1416,89 @@ test "ec_public_and_tls_key_cache_lru_and_tamper_isolation" {
         }
     }
 }
+
+test "awslc_multithreaded_tls_lru_cache_isolation_and_safety" {
+    // Hammer `_Thread_local` EVP_PKEY LRU caches concurrently across 4 OS worker threads
+    // covering EC, Ed25519, X25519, ML-DSA-65, and RSA-2048 under ASAN/UBSAN/TSAN.
+    provide { std.sys.Host, Sys, Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let rsa_kp: bloody_jose.RsaRawKeyPair = test_rsa_2048_keypair()?
+        let workers: u64 = std.num.max(1u64, std.num.min(4u64, std.tasks.Tasks.carrier_limit()))
+        let results: Vec<bool> = std.tasks.run_workers(workers) { wid: u64 =>
+            let ok: bool = true
+            let round: u64 = 0u64
+            while round < 8u64 && ok {
+                let msg: Vec<u8> = std.bytes.of_str("mt-awslc-${wid}-${round}")
+                let seed_byte: u8 = ((wid * 17u64 + round + 1u64) & 0xffu64).to_u8()
+                let seed: [u8; 32] = [seed_byte; 32]
+
+                // Ed25519 thread-local cache churn (> 4 distinct keys per thread)
+                let ed_res: bool = match try {
+                    let pk: [u8; 32] = bloody_jose.JoseCrypto.ed25519_public(seed)?
+                    let sig: [u8; 64] = bloody_jose.JoseCrypto.ed25519_sign(seed, msg.view_of())?
+                    bloody_jose.JoseCrypto.ed25519_verify(pk, msg.view_of(), sig)
+                } {
+                    .Ok(v) => v,
+                    .Err(_) => false,
+                }
+                if !ed_res { ok = false }
+
+                // EC P-256 generate + sign + verify + ECDH
+                let ec_res: bool = match try {
+                    let kp1: bloody_jose.EcRawKeyPair = bloody_jose.JoseCrypto.ec_generate(.P256)?
+                    let sig: Vec<u8> = bloody_jose.JoseCrypto.ec_sign(.P256, kp1.priv_d.view_of(), .Sha256, msg.view_of())?
+                    let v: bool = bloody_jose.JoseCrypto.ec_verify(.P256, kp1.pub_x.view_of(), kp1.pub_y.view_of(), .Sha256, msg.view_of(), sig.view_of())
+                    let shared: Vec<u8> = bloody_jose.JoseCrypto.ec_ecdh(.P256, kp1.priv_d.view_of(), kp1.pub_x.view_of(), kp1.pub_y.view_of())?
+                    v && shared.len() == 32u64
+                } {
+                    .Ok(v) => v,
+                    .Err(_) => false,
+                }
+                if !ec_res { ok = false }
+
+                // X25519 key derivation + ECDH
+                let x_res: bool = match try {
+                    let xpk1: [u8; 32] = bloody_jose.JoseCrypto.x25519_public(seed)?
+                    let seed2: [u8; 32] = [(seed_byte ^ 0x5au8); 32]
+                    let xpk2: [u8; 32] = bloody_jose.JoseCrypto.x25519_public(seed2)?
+                    let s1: [u8; 32] = bloody_jose.JoseCrypto.x25519_ecdh(seed, xpk2)?
+                    let s2: [u8; 32] = bloody_jose.JoseCrypto.x25519_ecdh(seed2, xpk1)?
+                    bloody_jose.ct_eq_bytes(s1, s2)
+                } {
+                    .Ok(v) => v,
+                    .Err(_) => false,
+                }
+                if !x_res { ok = false }
+
+                // ML-DSA-65 thread-local cache churn
+                let pq_res: bool = match try {
+                    let pk: Vec<u8> = bloody_jose.JoseCrypto.mldsa_public(.MlDsa65, seed)?
+                    let sig: Vec<u8> = bloody_jose.JoseCrypto.mldsa_sign(.MlDsa65, seed, msg.view_of())?
+                    bloody_jose.JoseCrypto.mldsa_verify(.MlDsa65, pk.view_of(), msg.view_of(), sig.view_of())
+                } {
+                    .Ok(v) => v,
+                    .Err(_) => false,
+                }
+                if !pq_res { ok = false }
+
+                // Shared RSA-2048 key signed & verified concurrently on every OS thread
+                let rsa_res: bool = match try {
+                    let sig: Vec<u8> = bloody_jose.JoseCrypto.rsa_sign_pss(rsa_kp.private_key.clone(), .Sha256, msg.view_of())?
+                    bloody_jose.JoseCrypto.rsa_verify_pss(rsa_kp.public_key.clone(), .Sha256, msg.view_of(), sig.view_of())
+                } {
+                    .Ok(v) => v,
+                    .Err(_) => false,
+                }
+                if !rsa_res { ok = false }
+
+                round += 1u64
+            }
+            ok
+        }
+        assert results.len() == workers
+        let wi: u64 = 0u64
+        while wi < results.len() {
+            assert results[wi]
+            wi += 1u64
+        }
+    }
+}
