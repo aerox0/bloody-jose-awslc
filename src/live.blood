@@ -327,7 +327,7 @@ priv fn run_rsa_verify(
     ) == 1i32
 }
 
-/// Stateless AWS-LC layer implementing all 25 operations of `bloody_jose.JoseCrypto`.
+/// Stateless AWS-LC layer implementing all 28 operations of `bloody_jose.JoseCrypto`.
 ///
 /// Wire explicitly with `provide { bloody_jose_awslc.Sys, bloody_jose_awslc.Live }`.
 /// Contains no `default` layer and no fallback to `bloody_jose.PureCrypto`.
@@ -917,5 +917,76 @@ pub layer Live: bloody_jose.JoseCrypto needs { Sys } {
             fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
         }
         copy_prefix(tmp.view_of(), written)
+    }
+
+    fn mldsa_public(
+        alg: bloody_jose.MldsaAlg,
+        seed: [u8; 32],
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        let alg_id: u32 = mldsa_alg_id(alg)
+        let pk_len: u64 = alg.pub_len()
+        let out_pk: Vec<u8> = std.Vec.zeroed_u8(pk_len)
+        errdefer std.crypto.Wipe.wipe_in_place(mut out_pk)
+        let written: u64 = 0u64
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut out_pk, 0u64, pk_len)
+            Sys.mldsa_public(alg_id, seed, mut dst, mut written)
+        }
+        if rc == BJ_ERR_INVALID_INPUT {
+            fail bloody_jose.JoseError.new(.JwkInvalid, "invalid ML-DSA seed")
+        }
+        if rc != BJ_OK || written != pk_len {
+            fail bloody_jose.JoseError.new(.Generic, "ML-DSA public key derivation failed")
+        }
+        out_pk
+    }
+
+    fn mldsa_sign(
+        alg: bloody_jose.MldsaAlg,
+        seed: [u8; 32],
+        msg: [u8],
+    ) -> Vec<u8> fails { bloody_jose.JoseError } {
+        if msg.len() > bloody_jose.MAX_TOKEN_BYTES {
+            fail bloody_jose.JoseError.new(.JwsInvalid, "ML-DSA signing input exceeds maximum size")
+        }
+        let alg_id: u32 = mldsa_alg_id(alg)
+        let sig_len: u64 = alg.sig_len()
+        let sig: Vec<u8> = std.Vec.zeroed_u8(sig_len)
+        errdefer std.crypto.Wipe.wipe_in_place(mut sig)
+        let written: u64 = 0u64
+        let rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut sig, 0u64, sig_len)
+            Sys.mldsa_sign(alg_id, seed, msg, mut dst, mut written)
+        }
+        if rc == BJ_ERR_INVALID_INPUT {
+            fail bloody_jose.JoseError.new(.JwkInvalid, "invalid ML-DSA signing parameters")
+        }
+        if rc != BJ_OK || written != sig_len {
+            fail bloody_jose.JoseError.new(.Generic, "ML-DSA signing failed")
+        }
+        sig
+    }
+
+    fn mldsa_verify(
+        alg: bloody_jose.MldsaAlg,
+        pub_key: [u8],
+        msg: [u8],
+        sig: [u8],
+    ) -> bool {
+        if pub_key.len() != alg.pub_len()
+            || sig.len() != alg.sig_len()
+            || msg.len() > bloody_jose.MAX_TOKEN_BYTES
+        {
+            return false
+        }
+        Sys.mldsa_verify(mldsa_alg_id(alg), pub_key, msg, sig) == 1i32
+    }
+}
+
+priv fn mldsa_alg_id(alg: bloody_jose.MldsaAlg) -> u32 {
+    match alg {
+        .MlDsa44 => BJ_MLDSA_44,
+        .MlDsa65 => BJ_MLDSA_65,
+        .MlDsa87 => BJ_MLDSA_87,
     }
 }

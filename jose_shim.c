@@ -2,7 +2,7 @@
  * Stateless C11 shim bridging `bloody_jose_awslc` to symbol-prefixed AWS-LC
  * (`libanomaly_awslc_crypto`).
  *
- * - Exports strictly the 22 `blood_jose_*` entry points; all internal helpers are `static`.
+ * - Exports strictly the 25 `blood_jose_*` entry points; all internal helpers are `static`.
  * - Completely stateless: zero global mutable state, no handle table, no locks, no config loading.
  * - Clears the thread-local AWS-LC error queue (`ERR_clear_error()`) on every entry and exit path.
  * - Zeroizes temporary secret buffers, BIGNUMs, and partial output buffers via `OPENSSL_cleanse`
@@ -57,6 +57,18 @@
 
 #define BJ_RSA_PKCS1_V15 1u
 #define BJ_RSA_PSS       2u
+
+#define BJ_MLDSA_44 1u
+#define BJ_MLDSA_65 2u
+#define BJ_MLDSA_87 3u
+
+#define BJ_MLDSA_SEED_LEN  32u
+#define BJ_MLDSA44_PUB_LEN 1312u
+#define BJ_MLDSA65_PUB_LEN 1952u
+#define BJ_MLDSA87_PUB_LEN 2592u
+#define BJ_MLDSA44_SIG_LEN 2420u
+#define BJ_MLDSA65_SIG_LEN 3309u
+#define BJ_MLDSA87_SIG_LEN 4627u
 
 #define BJ_AES_BLOCK_LEN     16u
 #define BJ_AES_GCM_NONCE_LEN 12u
@@ -1510,4 +1522,163 @@ done:
     }
     ERR_clear_error();
     return rc;
+}
+
+/* ------------------------------------------------------------------------- */
+/* 9. Post-quantum FIPS 204 ML-DSA (ML-DSA-44 / ML-DSA-65 / ML-DSA-87)       */
+/* ------------------------------------------------------------------------- */
+
+static int select_mldsa_params(uint32_t alg_id, size_t *out_pk_len, size_t *out_sig_len) {
+    switch (alg_id) {
+        case BJ_MLDSA_44:
+            if (out_pk_len != NULL) *out_pk_len = BJ_MLDSA44_PUB_LEN;
+            if (out_sig_len != NULL) *out_sig_len = BJ_MLDSA44_SIG_LEN;
+            return NID_MLDSA44;
+        case BJ_MLDSA_65:
+            if (out_pk_len != NULL) *out_pk_len = BJ_MLDSA65_PUB_LEN;
+            if (out_sig_len != NULL) *out_sig_len = BJ_MLDSA65_SIG_LEN;
+            return NID_MLDSA65;
+        case BJ_MLDSA_87:
+            if (out_pk_len != NULL) *out_pk_len = BJ_MLDSA87_PUB_LEN;
+            if (out_sig_len != NULL) *out_sig_len = BJ_MLDSA87_SIG_LEN;
+            return NID_MLDSA87;
+        default:
+            return 0;
+    }
+}
+
+int32_t blood_jose_mldsa_public(
+    uint32_t alg_id,
+    const uint8_t *seed, size_t seed_len,
+    uint8_t *out_pk, size_t out_pk_cap,
+    uint64_t *out_pk_len
+) {
+    ERR_clear_error();
+    if (out_pk_len != NULL) {
+        *out_pk_len = 0u;
+    }
+    size_t expected_pk_len = 0u;
+    int nid = select_mldsa_params(alg_id, &expected_pk_len, NULL);
+    if (nid == 0 || seed == NULL || seed_len != BJ_MLDSA_SEED_LEN ||
+        out_pk == NULL || out_pk_cap < expected_pk_len || out_pk_len == NULL) {
+        cleanse_opt(out_pk, out_pk_cap);
+        ERR_clear_error();
+        return BJ_ERR_INVALID_INPUT;
+    }
+
+    EVP_PKEY *pkey = EVP_PKEY_pqdsa_new_raw_private_key(nid, seed, seed_len);
+    int32_t rc = BJ_ERR_BACKEND;
+    if (pkey == NULL) {
+        goto done;
+    }
+    size_t written = expected_pk_len;
+    if (EVP_PKEY_get_raw_public_key(pkey, out_pk, &written) != 1 || written != expected_pk_len) {
+        goto done;
+    }
+    *out_pk_len = (uint64_t)written;
+    rc = BJ_OK;
+
+done:
+    EVP_PKEY_free(pkey);
+    if (rc != BJ_OK) {
+        cleanse_opt(out_pk, out_pk_cap);
+        *out_pk_len = 0u;
+    }
+    ERR_clear_error();
+    return rc;
+}
+
+int32_t blood_jose_mldsa_sign(
+    uint32_t alg_id,
+    const uint8_t *seed, size_t seed_len,
+    const uint8_t *msg, size_t msg_len,
+    uint8_t *out_sig, size_t out_sig_cap,
+    uint64_t *out_sig_len
+) {
+    ERR_clear_error();
+    if (out_sig_len != NULL) {
+        *out_sig_len = 0u;
+    }
+    size_t expected_sig_len = 0u;
+    int nid = select_mldsa_params(alg_id, NULL, &expected_sig_len);
+    if (nid == 0 || seed == NULL || seed_len != BJ_MLDSA_SEED_LEN ||
+        !valid_buf(msg, msg_len) ||
+        out_sig == NULL || out_sig_cap < expected_sig_len || out_sig_len == NULL) {
+        cleanse_opt(out_sig, out_sig_cap);
+        ERR_clear_error();
+        return BJ_ERR_INVALID_INPUT;
+    }
+
+    EVP_PKEY *pkey = EVP_PKEY_pqdsa_new_raw_private_key(nid, seed, seed_len);
+    EVP_MD_CTX *ctx = NULL;
+    int32_t rc = BJ_ERR_BACKEND;
+
+    if (pkey == NULL) {
+        goto done;
+    }
+    ctx = EVP_MD_CTX_new();
+    if (ctx == NULL) {
+        goto done;
+    }
+    if (EVP_DigestSignInit(ctx, NULL, NULL, NULL, pkey) != 1) {
+        goto done;
+    }
+    size_t written = expected_sig_len;
+    if (EVP_DigestSign(ctx, out_sig, &written, nonnull_ptr(msg, msg_len), msg_len) != 1 ||
+        written != expected_sig_len) {
+        goto done;
+    }
+    *out_sig_len = (uint64_t)written;
+    rc = BJ_OK;
+
+done:
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    if (rc != BJ_OK) {
+        cleanse_opt(out_sig, out_sig_cap);
+        *out_sig_len = 0u;
+    }
+    ERR_clear_error();
+    return rc;
+}
+
+int32_t blood_jose_mldsa_verify(
+    uint32_t alg_id,
+    const uint8_t *pk, size_t pk_len,
+    const uint8_t *msg, size_t msg_len,
+    const uint8_t *sig, size_t sig_len
+) {
+    ERR_clear_error();
+    size_t expected_pk_len = 0u;
+    size_t expected_sig_len = 0u;
+    int nid = select_mldsa_params(alg_id, &expected_pk_len, &expected_sig_len);
+    if (nid == 0 || pk == NULL || pk_len != expected_pk_len ||
+        !valid_buf(msg, msg_len) || sig == NULL || sig_len != expected_sig_len) {
+        ERR_clear_error();
+        return 0;
+    }
+
+    EVP_PKEY *pkey = EVP_PKEY_pqdsa_new_raw_public_key(nid, pk, pk_len);
+    EVP_MD_CTX *ctx = NULL;
+    int32_t ok = 0;
+
+    if (pkey == NULL) {
+        goto done;
+    }
+    ctx = EVP_MD_CTX_new();
+    if (ctx == NULL) {
+        goto done;
+    }
+    if (EVP_DigestVerifyInit(ctx, NULL, NULL, NULL, pkey) != 1) {
+        goto done;
+    }
+    if (EVP_DigestVerify(ctx, sig, sig_len, nonnull_ptr(msg, msg_len), msg_len) == 1) {
+        ok = 1;
+    }
+
+done:
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    ERR_clear_error();
+    return ok;
 }

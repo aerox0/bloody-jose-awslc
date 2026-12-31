@@ -1077,3 +1077,103 @@ test "awslc_cross_check_with_pure_crypto_jwt" {
         assert ed_ver.payload.get_view("sub").get()?.as_str_view() == .Some("eddsa-pure-to-awslc")
     }
 }
+
+test "awslc_mldsa_all_variants_and_pure_interop" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, Sys } {
+        let seed: [u8; 32] = test_hex_32("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
+        let msg: Vec<u8> = std.bytes.of_str("bloody-jose-awslc-mldsa-test")
+        let bad_msg: Vec<u8> = std.bytes.of_str("bloody-jose-awslc-mldsa-tesu")
+
+        let algs: [(bloody_jose.MldsaAlg, str)] = [
+            (.MlDsa44, bloody_jose.ALG_ML_DSA_44),
+            (.MlDsa65, bloody_jose.ALG_ML_DSA_65),
+            (.MlDsa87, bloody_jose.ALG_ML_DSA_87),
+        ]
+        let i: u64 = 0u64
+        while i < algs.len() {
+            let (alg, alg_name) = algs[i]
+
+            // Public key derived by AWS-LC must match PureCrypto byte-for-byte.
+            let pk_awslc: Vec<u8> = provide { Live } {
+                bloody_jose.JoseCrypto.mldsa_public(alg, seed)?
+            }
+            let pk_pure: Vec<u8> = provide { crypto.Unaudited, bloody_jose.PureCrypto } {
+                bloody_jose.JoseCrypto.mldsa_public(alg, seed)?
+            }
+            assert pk_awslc.len() == alg.pub_len()
+            assert pk_awslc == pk_pure
+
+            // AWS-LC sign -> verified by both AWS-LC and PureCrypto (including empty message).
+            let sig_awslc: Vec<u8> = provide { Live } {
+                bloody_jose.JoseCrypto.mldsa_sign(alg, seed, msg.view_of())?
+            }
+            assert sig_awslc.len() == alg.sig_len()
+            let empty_msg: [u8; 0] = []
+            let sig_empty: Vec<u8> = provide { Live } {
+                bloody_jose.JoseCrypto.mldsa_sign(alg, seed, empty_msg)?
+            }
+            assert sig_empty.len() == alg.sig_len()
+
+            provide { Live } {
+                assert bloody_jose.JoseCrypto.mldsa_verify(alg, pk_awslc.view_of(), msg.view_of(), sig_awslc.view_of())
+                assert bloody_jose.JoseCrypto.mldsa_verify(alg, pk_awslc.view_of(), empty_msg, sig_empty.view_of())
+                assert !bloody_jose.JoseCrypto.mldsa_verify(alg, pk_awslc.view_of(), bad_msg.view_of(), sig_awslc.view_of())
+                let tampered: Vec<u8> = sig_awslc.clone()
+                tampered[0u64] = tampered[0u64] ^ 0x01u8
+                assert !bloody_jose.JoseCrypto.mldsa_verify(alg, pk_awslc.view_of(), msg.view_of(), tampered.view_of())
+                assert !bloody_jose.JoseCrypto.mldsa_verify(alg, pk_awslc[0u64..pk_awslc.len() - 1u64], msg.view_of(), sig_awslc.view_of())
+                assert !bloody_jose.JoseCrypto.mldsa_verify(alg, pk_awslc.view_of(), msg.view_of(), sig_awslc[0u64..sig_awslc.len() - 1u64])
+            }
+            provide { crypto.Unaudited, bloody_jose.PureCrypto } {
+                assert bloody_jose.JoseCrypto.mldsa_verify(alg, pk_awslc.view_of(), msg.view_of(), sig_awslc.view_of())
+                assert bloody_jose.JoseCrypto.mldsa_verify(alg, pk_awslc.view_of(), empty_msg, sig_empty.view_of())
+            }
+
+            // PureCrypto sign -> verified by AWS-LC.
+            let sig_pure: Vec<u8> = provide { crypto.Unaudited, bloody_jose.PureCrypto } {
+                bloody_jose.JoseCrypto.mldsa_sign(alg, seed, msg.view_of())?
+            }
+            provide { Live } {
+                assert bloody_jose.JoseCrypto.mldsa_verify(alg, pk_awslc.view_of(), msg.view_of(), sig_pure.view_of())
+            }
+
+            // End-to-end SignJwt / jwt_verify cross-backend (AWS-LC <-> PureCrypto).
+            let kp: bloody_jose.KeyPair = provide { Live } {
+                bloody_jose.generate_key_pair(
+                    alg_name,
+                    bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .None },
+                )?
+            }
+            let b: bloody_jose.SignJwt = bloody_jose.SignJwt.new()
+            b.set_protected_header(bloody_jose.JwsHeader.with_alg(alg_name))
+            b.set_subject("mldsa-awslc-to-pure")
+            let tok_awslc: str = provide { Live } {
+                b.sign(kp.private_key.clone())?
+            }
+            let ver_pure: bloody_jose.JwtVerifyResult = provide { crypto.Unaudited, bloody_jose.PureCrypto } {
+                bloody_jose.jwt_verify(tok_awslc, kp.public_key.clone(), bloody_jose.JwtVerifyOptions.default())?
+            }
+            assert ver_pure.payload.get_view("sub").get()?.as_str_view() == .Some("mldsa-awslc-to-pure")
+
+            let b2: bloody_jose.SignJwt = bloody_jose.SignJwt.new()
+            b2.set_protected_header(bloody_jose.JwsHeader.with_alg(alg_name))
+            b2.set_subject("mldsa-pure-to-awslc")
+            let tok_pure: str = provide { crypto.Unaudited, bloody_jose.PureCrypto } {
+                b2.sign(kp.private_key)?
+            }
+            let ver_awslc: bloody_jose.JwtVerifyResult = provide { Live } {
+                bloody_jose.jwt_verify(tok_pure, kp.public_key, bloody_jose.JwtVerifyOptions.default())?
+            }
+            assert ver_awslc.payload.get_view("sub").get()?.as_str_view() == .Some("mldsa-pure-to-awslc")
+
+            i += 1u64
+        }
+
+        // Direct shim negative bounds & error-queue hygiene.
+        let bad_pk: [u8; 4] = [0u8; 4]
+        let bad_len: u64 = 99u64
+        assert Sys.mldsa_public(999u32, seed, mut bad_pk, mut bad_len) == BJ_ERR_INVALID_INPUT
+        assert bad_len == 0u64
+        assert Sys.mldsa_verify(999u32, seed, msg.view_of(), seed) == 0i32
+    }
+}

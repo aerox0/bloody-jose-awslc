@@ -3,18 +3,18 @@
 /// Trust boundary: `ffi` compiles `jose_shim.c` and statically links pinned, symbol-prefixed
 /// `libanomaly_awslc_crypto` archives from `anomalyco/awslc` (`v5.19.0-1`), which execute as
 /// trusted native code with host process privileges. Uses zero `std.Unsafe`, restricts
-/// `ffi.symbols` to the exact 22 `blood_jose_*` entry points, and omits Argon2.
+/// `ffi.symbols` to the exact 25 `blood_jose_*` entry points, and omits Argon2.
 ///
 /// Declares `caps: [.Clock, .Random]` solely so the `bloody_jose` dependency fits under this
 /// package's capability ceiling; `bloody_jose_awslc` itself never reads clocks or `std.sys.Random`.
 Package {
     name: "bloody_jose_awslc"
-    version: "0.1.0"
+    version: "0.2.0"
     src: "src"
     caps: [.Clock, .Random]
     test_caps: [.Stdio]
     deps: [
-        Dep { name: "bloody_jose", source: .Git { url: "https://github.com/aerox0/bloody-jose.git", tag: "v0.1.0" }, caps: [.Clock, .Random] }
+        Dep { name: "bloody_jose", source: .Git { url: "https://github.com/aerox0/bloody-jose.git", tag: "v0.2.0" }, caps: [.Clock, .Random] }
     ]
     test_deps: [
         Dep { name: "crypto", source: .Blood }
@@ -43,6 +43,9 @@ Package {
             "blood_jose_rsa_verify",
             "blood_jose_rsa_oaep_encrypt",
             "blood_jose_rsa_oaep_decrypt",
+            "blood_jose_mldsa_public",
+            "blood_jose_mldsa_sign",
+            "blood_jose_mldsa_verify",
         ]
         archives: [
             Archive {

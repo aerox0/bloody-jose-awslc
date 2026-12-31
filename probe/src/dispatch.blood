@@ -531,6 +531,9 @@ priv fn parse_thumbprint_digest(
         .Some("sha256") | .Some("sha-256") => .Sha256,
         .Some("sha384") | .Some("sha-384") => .Sha384,
         .Some("sha512") | .Some("sha-512") => .Sha512,
+        .Some("sha3-256") => .Sha3_256,
+        .Some("sha3-384") => .Sha3_384,
+        .Some("sha3-512") => .Sha3_512,
         .Some(_) => fail bloody_jose.JoseError.new(.NotSupported, "unsupported thumbprint digest"),
     }
 }
@@ -581,7 +584,7 @@ priv fn op_import_export_jwk(
     let key: bloody_jose.Key = bloody_jose.import_jwk(jwk_json, alg)?
     let exported: str = bloody_jose.export_jwk(key)?
     let spki: Option<str> = match key.material {
-        .RsaPublic { .. } | .EcPublic { .. } | .OkpPublic { .. } => {
+        .RsaPublic { .. } | .EcPublic { .. } | .OkpPublic { .. } | .AkpPublic { .. } => {
             .Some(bloody_jose.export_spki(key)?)
         },
         _ => .None,
@@ -593,7 +596,7 @@ priv fn op_import_export_jwk(
             },
             _ => .None,
         },
-        .EcPrivate { .. } | .OkpPrivate { .. } => .Some(bloody_jose.export_pkcs8(key)?),
+        .EcPrivate { .. } | .OkpPrivate { .. } | .AkpPrivate { .. } => .Some(bloody_jose.export_pkcs8(key)?),
         _ => .None,
     }
     std.json.encode(JwkRoundTripResult {

@@ -188,6 +188,8 @@ priv fn key_material_tag(key: bloody_jose.Key) -> u64 {
         .EcPrivate { x, .. } => x.len(),
         .OkpPublic { .. } => 32u64,
         .OkpPrivate { .. } => 64u64,
+        .AkpPublic { pub_bytes, .. } => pub_bytes.len(),
+        .AkpPrivate { pub_bytes, .. } => pub_bytes.len(),
     }
 }
 
@@ -288,6 +290,18 @@ priv fn run_all(engine: str) needs { bloody_jose.JoseCrypto, std.sys.Random, std
         "ECDH-ES+A256KW",
         bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .Some("P-256") },
     )?
+    let mldsa44_kp: bloody_jose.KeyPair = bloody_jose.generate_key_pair(
+        "ML-DSA-44",
+        bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .None },
+    )?
+    let mldsa65_kp: bloody_jose.KeyPair = bloody_jose.generate_key_pair(
+        "ML-DSA-65",
+        bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .None },
+    )?
+    let mldsa87_kp: bloody_jose.KeyPair = bloody_jose.generate_key_pair(
+        "ML-DSA-87",
+        bloody_jose.GenerateKeyPairOptions { modulus_length: 2048u64, crv: .None },
+    )?
 
     // SignJWT + jwtVerify
     run_jws_roundtrip(engine, "SignJWT+jwtVerify HS256", "HS256", hs256_key.clone(), hs256_key.clone(), 100u64, 500u64, 20_000u64)?
@@ -295,6 +309,9 @@ priv fn run_all(engine: str) needs { bloody_jose.JoseCrypto, std.sys.Random, std
     run_jws_roundtrip(engine, "SignJWT+jwtVerify ES256", "ES256", es256_kp.private_key, es256_kp.public_key, 20u64, 100u64, 5_000u64)?
     run_jws_roundtrip(engine, "SignJWT+jwtVerify RS256", "RS256", rs256_kp.private_key, rs256_kp.public_key, 10u64, 50u64, 2_000u64)?
     run_jws_roundtrip(engine, "SignJWT+jwtVerify PS256", "PS256", ps256_kp.private_key, ps256_kp.public_key, 10u64, 50u64, 2_000u64)?
+    run_jws_roundtrip(engine, "SignJWT+jwtVerify ML-DSA-44", "ML-DSA-44", mldsa44_kp.private_key, mldsa44_kp.public_key, 5u64, 20u64, 500u64)?
+    run_jws_roundtrip(engine, "SignJWT+jwtVerify ML-DSA-65", "ML-DSA-65", mldsa65_kp.private_key, mldsa65_kp.public_key, 5u64, 20u64, 500u64)?
+    run_jws_roundtrip(engine, "SignJWT+jwtVerify ML-DSA-87", "ML-DSA-87", mldsa87_kp.private_key, mldsa87_kp.public_key, 5u64, 20u64, 500u64)?
 
     // LocalJwkSet (10 keys) jwtVerify
     run_local_jwks_verify(engine, 20u64, 100u64, 5_000u64)?

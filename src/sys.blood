@@ -27,6 +27,10 @@ priv const BJ_CURVE_P521: u32 = 3
 priv const BJ_RSA_PKCS1_V15: u32 = 1
 priv const BJ_RSA_PSS: u32 = 2
 
+priv const BJ_MLDSA_44: u32 = 1
+priv const BJ_MLDSA_65: u32 = 2
+priv const BJ_MLDSA_87: u32 = 3
+
 /// Exact minimal big-endian byte lengths produced by `blood_jose_rsa_generate`.
 @derive(Copy)
 @repr(C)
@@ -54,7 +58,7 @@ priv fn empty_rsa_key_lens() -> RsaKeyLens {
     }
 }
 
-/// Narrow `extern service` binding the exact 22 `blood_jose_*` C symbols from `jose_shim.c`.
+/// Narrow `extern service` binding the exact 25 `blood_jose_*` C symbols from `jose_shim.c`.
 pub shareable extern service Sys {
     priv fn hmac(
         hash_alg: u32,
@@ -240,4 +244,26 @@ pub shareable extern service Sys {
         mut out_pt: [u8],
         mut out_pt_len: u64,
     ) -> i32 = "blood_jose_rsa_oaep_decrypt"
+
+    priv fn mldsa_public(
+        alg_id: u32,
+        seed: [u8],
+        mut out_pk: [u8],
+        mut out_pk_len: u64,
+    ) -> i32 = "blood_jose_mldsa_public"
+
+    priv fn mldsa_sign(
+        alg_id: u32,
+        seed: [u8],
+        msg: [u8],
+        mut out_sig: [u8],
+        mut out_sig_len: u64,
+    ) -> i32 = "blood_jose_mldsa_sign"
+
+    priv fn mldsa_verify(
+        alg_id: u32,
+        pk: [u8],
+        msg: [u8],
+        sig: [u8],
+    ) -> i32 = "blood_jose_mldsa_verify"
 }
