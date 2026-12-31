@@ -380,16 +380,54 @@ static RSA *build_rsa_private(
         bn_dp = BN_bin2bn(dp, dp_len, NULL);
         bn_dq = BN_bin2bn(dq, dq_len, NULL);
         bn_qi = BN_bin2bn(qi, qi_len, NULL);
-        if (bn_p == NULL || bn_q == NULL || bn_dp == NULL || bn_dq == NULL || bn_qi == NULL) {
+        if (bn_p == NULL || bn_q == NULL || bn_dp == NULL || bn_dq == NULL || bn_qi == NULL ||
+            !BN_is_odd(bn_p) || !BN_is_odd(bn_q) ||
+            BN_cmp(bn_p, BN_value_one()) <= 0 || BN_cmp(bn_q, BN_value_one()) <= 0 ||
+            BN_is_zero(bn_dp) || BN_cmp(bn_dp, bn_p) >= 0 ||
+            BN_is_zero(bn_dq) || BN_cmp(bn_dq, bn_q) >= 0 ||
+            BN_is_zero(bn_qi) || BN_cmp(bn_qi, bn_p) >= 0) {
             goto done;
         }
-        rsa = RSA_new_private_key(bn_n, bn_e, bn_d, bn_p, bn_q, bn_dp, bn_dq, bn_qi);
-    } else {
-        rsa = RSA_new_private_key_no_crt(bn_n, bn_e, bn_d);
     }
-    if (rsa == NULL ||
-        RSA_bits(rsa) < BJ_MIN_RSA_BITS || RSA_bits(rsa) > BJ_MAX_RSA_BITS ||
-        RSA_check_key(rsa) != 1) {
+
+    /*
+     * Construct directly via RSA_set0_* (avoiding 8 BN_dup allocations and two
+     * redundant RSA_check_key calls per signing/decryption; bloody_jose already
+     * verifies full RSA CRT invariants on import/keygen, and AWS-LC's private
+     * transform enforces Bellcore fault checks `m^e == c mod n` on every op).
+     */
+    rsa = RSA_new();
+    if (rsa == NULL) {
+        goto done;
+    }
+    if (RSA_set0_key(rsa, bn_n, bn_e, bn_d) != 1) {
+        RSA_free(rsa);
+        rsa = NULL;
+        goto done;
+    }
+    bn_n = NULL;
+    bn_e = NULL;
+    bn_d = NULL;
+
+    if (has_all_crt) {
+        if (RSA_set0_factors(rsa, bn_p, bn_q) != 1) {
+            RSA_free(rsa);
+            rsa = NULL;
+            goto done;
+        }
+        bn_p = NULL;
+        bn_q = NULL;
+        if (RSA_set0_crt_params(rsa, bn_dp, bn_dq, bn_qi) != 1) {
+            RSA_free(rsa);
+            rsa = NULL;
+            goto done;
+        }
+        bn_dp = NULL;
+        bn_dq = NULL;
+        bn_qi = NULL;
+    }
+
+    if (RSA_bits(rsa) < BJ_MIN_RSA_BITS || RSA_bits(rsa) > BJ_MAX_RSA_BITS) {
         RSA_free(rsa);
         rsa = NULL;
     }

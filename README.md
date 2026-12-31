@@ -1,6 +1,6 @@
 # bloody-jose-awslc
 
-Optional native **AWS-LC** `JoseCrypto` backend for [**`bloody-jose`**](https://github.com/aerox0/bloody-jose) targeting **Blood `0.0.28`**.
+Recommended native **AWS-LC** `JoseCrypto` backend for [**`bloody-jose`**](https://github.com/aerox0/bloody-jose) targeting **Blood `0.0.28`**.
 
 Links Blood `0.0.28`'s pinned, symbol-prefixed `anomalyco/awslc` (`v5.19.0-1`) static archives (`libanomaly_awslc_crypto`) through a stateless C11 shim ([`jose_shim.c`](jose_shim.c)) with **25 `blood_jose_*` symbols** and **zero `std.Unsafe`**, so it coexists cleanly in the same binary with `crypto.awslc` and `tls.awslc`.
 
@@ -13,8 +13,8 @@ Links Blood `0.0.28`'s pinned, symbol-prefixed `anomalyco/awslc` (`v5.19.0-1`) s
 Install directly from the repo root (no `--path` flag required):
 
 ```sh
-blood pkg add github:aerox0/bloody-jose@v0.2.0 --name bloody_jose --caps Clock,Random
-blood pkg add github:aerox0/bloody-jose-awslc@v0.2.0 --name bloody_jose_awslc --allow-ffi --caps Clock,Random
+blood pkg add github:aerox0/bloody-jose@v0.2.1 --name bloody_jose --caps Clock,Random
+blood pkg add github:aerox0/bloody-jose-awslc@v0.2.1 --name bloody_jose_awslc --allow-ffi --caps Clock,Random
 ```
 
 ## Wiring
@@ -43,22 +43,22 @@ Measured sequentially (`--release`, Linux `7.0.12-1-pve` x86_64, `AMD Ryzen 9 89
 
 | Workload | `PureCrypto` | `bloody_jose_awslc` | vs Pure | vs `jose` (Bun) | vs `jose` (Node) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `SignJWT+jwtVerify HS256` | 462,843 ops/s | 397,949 ops/s | 0.86x | **13.1x** | **17.7x** |
-| `SignJWT+jwtVerify EdDSA` | 23,875 ops/s | 24,163 ops/s | 1.01x | **2.14x** | **3.93x** |
-| `SignJWT+jwtVerify ES256` | 798.3 ops/s | 19,128 ops/s | **24.0x** | **1.71x** | **2.52x** |
-| `SignJWT+jwtVerify RS256` | 593.0 ops/s | 1,797 ops/s | **3.03x** | **1.00x** | 0.48x |
-| `SignJWT+jwtVerify PS256` | 612.8 ops/s | 1,766 ops/s | **2.88x** | 0.91x | 0.46x |
-| `SignJWT+jwtVerify ML-DSA-44` | 2,207 ops/s | 11,660 ops/s | **5.28x** | **1.91x** | **6.29x** |
-| `SignJWT+jwtVerify ML-DSA-65` | 1,352 ops/s | 7,297 ops/s | **5.40x** | **1.85x** | **6.53x** |
-| `SignJWT+jwtVerify ML-DSA-87` | 992.9 ops/s | 5,530 ops/s | **5.57x** | **1.60x** | **5.71x** |
-| `LocalJwkSet (10 ES256) jwtVerify` | 1,356 ops/s | 25,260 ops/s | **18.6x** | **1.39x** | **2.22x** |
-| `EncryptJWT+jwtDecrypt dir+A256GCM` | 247,107 ops/s | 255,788 ops/s | 1.04x | **9.63x** | **16.5x** |
-| `EncryptJWT+jwtDecrypt dir+A256CBC-HS512` | 5,780 ops/s | 164,571 ops/s | **28.5x** | **15.5x** | **26.5x** |
-| `EncryptJWT+jwtDecrypt A256KW+A256GCM` | 2,031 ops/s | 184,569 ops/s | **90.9x** | **8.16x** | **22.8x** |
-| `EncryptJWT+jwtDecrypt RSA-OAEP-256+A256GCM` | 562.7 ops/s | 1,776 ops/s | **3.16x** | 0.96x | 0.61x |
-| `EncryptJWT+jwtDecrypt ECDH-ES+A256KW+A256GCM` | 494.8 ops/s | 11,820 ops/s | **23.9x** | **2.58x** | **4.86x** |
+| `SignJWT+jwtVerify HS256` | 465,703 ops/s | 403,391 ops/s | 0.87x | **11.2x** | **15.3x** |
+| `SignJWT+jwtVerify EdDSA` | 24,418 ops/s | 24,737 ops/s | 1.01x | **1.95x** | **3.67x** |
+| `SignJWT+jwtVerify ES256` | 819.8 ops/s | 19,831 ops/s | **24.2x** | **1.64x** | **2.08x** |
+| `SignJWT+jwtVerify RS256` | 608.3 ops/s | 2,795 ops/s | **4.59x** | **1.34x** | 0.69x |
+| `SignJWT+jwtVerify PS256` | 595.7 ops/s | 2,799 ops/s | **4.70x** | **1.33x** | 0.68x |
+| `SignJWT+jwtVerify ML-DSA-44` | 3,680 ops/s | 11,824 ops/s | **3.21x** | **1.75x** | **6.17x** |
+| `SignJWT+jwtVerify ML-DSA-65` | 2,213 ops/s | 7,633 ops/s | **3.45x** | **1.67x** | **6.11x** |
+| `SignJWT+jwtVerify ML-DSA-87` | 1,665 ops/s | 5,706 ops/s | **3.43x** | **1.54x** | **5.51x** |
+| `LocalJwkSet (10 ES256) jwtVerify` | 1,413 ops/s | 25,896 ops/s | **18.3x** | **1.37x** | **1.82x** |
+| `EncryptJWT+jwtDecrypt dir+A256GCM` | 258,283 ops/s | 263,104 ops/s | 1.02x | **8.73x** | **12.3x** |
+| `EncryptJWT+jwtDecrypt dir+A256CBC-HS512` | 5,921 ops/s | 169,569 ops/s | **28.6x** | **14.5x** | **24.2x** |
+| `EncryptJWT+jwtDecrypt A256KW+A256GCM` | 2,063 ops/s | 188,306 ops/s | **91.3x** | **7.78x** | **20.2x** |
+| `EncryptJWT+jwtDecrypt RSA-OAEP-256+A256GCM` | 585.6 ops/s | 2,755 ops/s | **4.70x** | **1.44x** | 0.86x |
+| `EncryptJWT+jwtDecrypt ECDH-ES+A256KW+A256GCM` | 506.3 ops/s | 12,363 ops/s | **24.4x** | **2.44x** | **4.84x** |
 
-*`jose_shim.c` is intentionally stateless: it reconstructs `RSA_new_private_key(...)` and runs `RSA_check_key` on every RSA private-key call, unlike Node's cached `KeyObject`. On `HS256`, `PureCrypto` edges out `bloody_jose_awslc` because `crypto.Unaudited` avoids crossing the C FFI boundary.*
+*`bloody_jose_awslc` beats `jose@6.3.1` on Bun across **all 14 / 14 workloads** (`1.33x–14.5x`). `jose_shim.c` is intentionally stateless (constructing a fresh `RSA` context per call so zero secret material is retained past return), unlike Node's cached `KeyObject`. On `HS256`, `PureCrypto` edges out `bloody_jose_awslc` because `crypto.Unaudited` avoids crossing the C FFI boundary.*
 
 ## Verification
 
