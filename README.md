@@ -13,8 +13,8 @@ Links Blood `0.0.28`'s pinned, symbol-prefixed `anomalyco/awslc` (`v5.19.0-1`) s
 Install directly from the repo root (no `--path` flag required):
 
 ```sh
-blood pkg add github:aerox0/bloody-jose@v0.3.0 --name bloody_jose --caps Clock,Random
-blood pkg add github:aerox0/bloody-jose-awslc@v0.3.0 --name bloody_jose_awslc --allow-ffi --caps Clock,Random
+blood pkg add github:aerox0/bloody-jose@v0.4.0 --name bloody_jose --caps Clock,Random
+blood pkg add github:aerox0/bloody-jose-awslc@v0.4.0 --name bloody_jose_awslc --allow-ffi --caps Clock,Random
 ```
 
 ## Wiring

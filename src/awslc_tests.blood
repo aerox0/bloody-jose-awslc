@@ -549,6 +549,24 @@ test "awslc_rfc3394_aes_kw_128_192_256" {
             },
         }
         assert cek_failed
+
+        // Boundary aligned with PureCrypto (BJ_AES_KW_MAX_CEK_LEN = 65_536).
+        let max_cek: Vec<u8> = std.Vec.zeroed_u8(65_536u64)
+        let w_max: Vec<u8> = bloody_jose.JoseCrypto.aes_kw_wrap(kek256.view_of(), max_cek.view_of())?
+        let u_max: Vec<u8> = bloody_jose.JoseCrypto.aes_kw_unwrap(kek256.view_of(), w_max.view_of())?
+        assert u_max.len() == 65_536u64
+
+        let over_cek: Vec<u8> = std.Vec.zeroed_u8(65_544u64)
+        let over_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_kw_wrap(kek256.view_of(), over_cek.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweInvalid
+                true
+            },
+        }
+        assert over_failed
     }
 }
 

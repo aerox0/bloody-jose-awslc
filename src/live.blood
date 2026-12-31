@@ -12,6 +12,7 @@ priv const BJ_MAX_PBKDF2_ITERATIONS: u32 = 2_147_483_647u32
 priv const BJ_MAX_RSA_BITS: u64 = 8192u64
 priv const BJ_AES_BLOCK_LEN: u64 = 16u64
 priv const BJ_AES_GCM_TAG_LEN: u64 = 16u64
+priv const BJ_AES_KW_MAX_CEK_LEN: u64 = 65_536u64
 
 @derive(Copy)
 priv struct HashSpec {
@@ -529,7 +530,7 @@ pub layer Live: bloody_jose.JoseCrypto needs { Sys } {
         }
         if cek.len() < 16u64
             || (cek.len() % 8u64) != 0u64
-            || cek.len() > bloody_jose.MAX_PLAINTEXT_BYTES
+            || cek.len() > BJ_AES_KW_MAX_CEK_LEN
         {
             fail bloody_jose.JoseError.new(.JweInvalid, "invalid AES-KW CEK length")
         }
@@ -553,7 +554,7 @@ pub layer Live: bloody_jose.JoseCrypto needs { Sys } {
         if !is_valid_aes_key_len(kek.len())
             || wrapped.len() < 24u64
             || (wrapped.len() % 8u64) != 0u64
-            || wrapped.len() > bloody_jose.MAX_PLAINTEXT_BYTES + 8u64
+            || wrapped.len() > BJ_AES_KW_MAX_CEK_LEN + 8u64
         {
             fail bloody_jose.JoseError.new(.JweDecryptionFailed, "JWE decryption failed")
         }

@@ -376,7 +376,7 @@ static RSA *build_rsa_private(
     }
     unsigned bits = BN_num_bits(bn_n);
     if (bits < BJ_MIN_RSA_BITS || bits > BJ_MAX_RSA_BITS ||
-        !BN_is_odd(bn_n) || !BN_is_odd(bn_e) ||
+        !BN_is_odd(bn_n) || !BN_is_odd(bn_e) || !BN_is_odd(bn_d) ||
         BN_cmp(bn_e, BN_value_one()) <= 0 || BN_cmp(bn_e, bn_n) >= 0 ||
         BN_is_zero(bn_d) || BN_cmp(bn_d, bn_n) >= 0) {
         goto done;
