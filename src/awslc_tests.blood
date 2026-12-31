@@ -567,6 +567,18 @@ test "awslc_rfc3394_aes_kw_128_192_256" {
             },
         }
         assert over_failed
+
+        let over_wrapped: Vec<u8> = std.Vec.zeroed_u8(65_552u64)
+        let over_unwrap_failed: bool = try {
+            let _ = bloody_jose.JoseCrypto.aes_kw_unwrap(kek256.view_of(), over_wrapped.view_of())?
+            false
+        } catch {
+            e => {
+                assert e.code == .JweDecryptionFailed
+                true
+            },
+        }
+        assert over_unwrap_failed
     }
 }
 
@@ -889,6 +901,74 @@ test "awslc_rsa_2048_crt_nocrt_oaep_and_keygen" {
         assert gen_kp.public_key.n.len() == 256u64
         let gen_sig: Vec<u8> = bloody_jose.JoseCrypto.rsa_sign_pkcs1(gen_kp.private_key, .Sha256, msg.view_of())?
         assert bloody_jose.JoseCrypto.rsa_verify_pkcs1(gen_kp.public_key, .Sha256, msg.view_of(), gen_sig.view_of())
+    }
+}
+
+test "awslc_regression_v040_even_rsa_d_and_pbkdf2_int_max" {
+    provide { std.sys.Host, Sys, Live } {
+        let kp: bloody_jose.RsaRawKeyPair = test_rsa_2048_keypair()?
+        let msg: Vec<u8> = std.bytes.of_str("even-d-regression")
+        let cek: Vec<u8> = std.bytes.of_str("0123456789abcdef0123456789abcdef")
+        let ct: Vec<u8> = bloody_jose.JoseCrypto.rsa_oaep_encrypt(kp.public_key, .Sha256, cek.view_of())?
+
+        // Clear LSB of d so d is even: build_rsa_private (!BN_is_odd(bn_d)) MUST reject
+        // both CRT and non-CRT keys across PKCS#1, PSS, and OAEP decryption.
+        let even_crt: bloody_jose.RsaRawPrivate = kp.private_key.clone()
+        even_crt.d[even_crt.d.len() - 1u64] = even_crt.d[even_crt.d.len() - 1u64] & 0xfeu8
+        let even_nocrt: bloody_jose.RsaRawPrivate = make_non_crt(even_crt.clone())
+
+        for bad_key in [even_crt, even_nocrt.clone()] {
+            let pkcs1_rejected: bool = match try bloody_jose.JoseCrypto.rsa_sign_pkcs1(bad_key.clone(), .Sha256, msg.view_of()) {
+                .Ok(_) => false,
+                .Err(e) => e.code == .JwkInvalid,
+            }
+            assert pkcs1_rejected
+
+            let pss_rejected: bool = match try bloody_jose.JoseCrypto.rsa_sign_pss(bad_key.clone(), .Sha256, msg.view_of()) {
+                .Ok(_) => false,
+                .Err(e) => e.code == .JwkInvalid,
+            }
+            assert pss_rejected
+
+            let oaep_rejected: bool = match try bloody_jose.JoseCrypto.rsa_oaep_decrypt(bad_key.clone(), .Sha256, ct.view_of()) {
+                .Ok(_) => false,
+                .Err(e) => e.code == .JweDecryptionFailed,
+            }
+            assert oaep_rejected
+        }
+
+        // Direct C shim check: even non-CRT d hits !BN_is_odd(bn_d) -> BJ_ERR_INVALID_INPUT.
+        let empty: [u8; 0] = []
+        let shim_out: Vec<u8> = std.Vec.zeroed_u8(256u64)
+        let shim_len: u64 = 999u64
+        let shim_rc: i32 = {
+            let dst: [u8] = Vec.slice_mut<u8>(mut shim_out, 0u64, 256u64)
+            Sys.rsa_oaep_decrypt(
+                BJ_HASH_SHA256,
+                even_nocrt.n.view_of(),
+                even_nocrt.e.view_of(),
+                even_nocrt.d.view_of(),
+                empty,
+                empty,
+                empty,
+                empty,
+                empty,
+                ct.view_of(),
+                mut dst,
+                mut shim_len,
+            )
+        }
+        assert shim_rc == BJ_ERR_INVALID_INPUT
+        assert shim_len == 0u64
+
+        // PBKDF2 iterations > INT_MAX (2_147_483_647) rejected cleanly before C shim.
+        let pw: Vec<u8> = std.bytes.of_str("pw")
+        let salt: Vec<u8> = std.bytes.of_str("01234567")
+        let iter_over_rejected: bool = match try bloody_jose.JoseCrypto.pbkdf2(.Sha256, pw.view_of(), salt.view_of(), 2_147_483_648u32, 16u64) {
+            .Ok(_) => false,
+            .Err(e) => e.code == .JweInvalid,
+        }
+        assert iter_over_rejected
     }
 }
 
