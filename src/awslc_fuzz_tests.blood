@@ -97,22 +97,39 @@ test "fuzz_awslc_c11_valid_len_empty_and_rsa_private_crt" (_seed: u64, mut t: st
         // 1. Exact valid key lengths (16/24/32/48/64) + empty slices (tests len==0 C11 UB in memcpy/memcmp!)
         let empty: Vec<u8> = Vec.new<u8>()
         let k16: Vec<u8> = fuzz_exact_vec(16u64, mut t)
+        let k24: Vec<u8> = fuzz_exact_vec(24u64, mut t)
         let k32: Vec<u8> = fuzz_exact_vec(32u64, mut t)
+        let k48: Vec<u8> = fuzz_exact_vec(48u64, mut t)
         let k64: Vec<u8> = fuzz_exact_vec(64u64, mut t)
         let iv12: [u8; 12] = [0x01u8; 12]
         let iv16: [u8; 16] = [0x02u8; 16]
         let tag16: [u8; 16] = [0x03u8; 16]
         let ct32: Vec<u8> = fuzz_exact_vec(32u64, mut t)
 
-        let _ = try bloody_jose.JoseCrypto.hmac(.Sha256, empty.view_of(), empty.view_of())
-        let _ = try bloody_jose.JoseCrypto.pbkdf2(.Sha256, empty.view_of(), empty.view_of(), 1u32, 32u64)
-        let _ = try bloody_jose.JoseCrypto.aes_gcm_seal(k32.view_of(), iv12, empty.view_of(), empty.view_of())
-        let _ = try bloody_jose.JoseCrypto.aes_gcm_open(k32.view_of(), iv12, empty.view_of(), empty.view_of(), tag16)
-        let _ = try bloody_jose.JoseCrypto.aes_cbc_hmac_decrypt(.A256CbcHs512, k64.view_of(), iv16, empty.view_of(), ct32.view_of(), k32.view_of())
+        let pb_hash: bloody_jose.HashAlg = match t.pick(3u64) {
+            0u64 => .Sha256,
+            1u64 => .Sha384,
+            _ => .Sha512,
+        }
+        let _ = try bloody_jose.JoseCrypto.hmac(pb_hash, empty.view_of(), empty.view_of())
+        let _ = try bloody_jose.JoseCrypto.pbkdf2(pb_hash, empty.view_of(), empty.view_of(), 1u32, 32u64)
+        let gcm_k: Vec<u8> = match t.pick(3u64) {
+            0u64 => k16.clone(),
+            1u64 => k24.clone(),
+            _ => k32.clone(),
+        }
+        let _ = try bloody_jose.JoseCrypto.aes_gcm_seal(gcm_k.view_of(), iv12, empty.view_of(), empty.view_of())
+        let _ = try bloody_jose.JoseCrypto.aes_gcm_open(gcm_k.view_of(), iv12, empty.view_of(), empty.view_of(), tag16)
+        let (cbc_enc, cbc_k): (bloody_jose.ContentEncAlg, Vec<u8>) = match t.pick(3u64) {
+            0u64 => (.A128CbcHs256, k32.clone()),
+            1u64 => (.A192CbcHs384, k48.clone()),
+            _ => (.A256CbcHs512, k64.clone()),
+        }
+        let _ = try bloody_jose.JoseCrypto.aes_cbc_hmac_decrypt(cbc_enc, cbc_k.view_of(), iv16, empty.view_of(), ct32.view_of(), k32.view_of())
         let _ = try bloody_jose.JoseCrypto.aes_cbc_decrypt_raw(k16.view_of(), iv16, ct32.view_of(), true)
         let _ = try bloody_jose.JoseCrypto.aes_cbc_decrypt_raw(k16.view_of(), iv16, empty.view_of(), true)
-        let _ = try bloody_jose.JoseCrypto.aes_kw_wrap(k32.view_of(), k32.view_of())
-        let _ = try bloody_jose.JoseCrypto.aes_kw_unwrap(k32.view_of(), fuzz_exact_vec(40u64, mut t).view_of())
+        let _ = try bloody_jose.JoseCrypto.aes_kw_wrap(gcm_k.view_of(), k32.view_of())
+        let _ = try bloody_jose.JoseCrypto.aes_kw_unwrap(gcm_k.view_of(), fuzz_exact_vec(40u64, mut t).view_of())
 
         // 2. Exact P-256/P-384/P-521 coordinate widths (off-curve, infinity, >= prime, zero d)
         let (crv, coord_len): (bloody_jose.EcCurve, u64) = match t.pick(3u64) {
@@ -146,13 +163,31 @@ test "fuzz_awslc_c11_valid_len_empty_and_rsa_private_crt" (_seed: u64, mut t: st
             dq: .Some(q_bad.clone()),
             qi: .Some(p_bad),
         }
-        let _ = try bloody_jose.JoseCrypto.rsa_sign_pkcs1(bad_priv.clone(), .Sha256, ct32.view_of())
-        let _ = try bloody_jose.JoseCrypto.rsa_sign_pss(bad_priv.clone(), .Sha256, ct32.view_of())
-        let _ = try bloody_jose.JoseCrypto.rsa_oaep_decrypt(bad_priv, .Sha256, n_bad.view_of())
+        let rsa_h: bloody_jose.HashAlg = match t.pick(3u64) {
+            0u64 => .Sha256,
+            1u64 => .Sha384,
+            _ => .Sha512,
+        }
+        let oaep_h: bloody_jose.HashAlg = match t.pick(4u64) {
+            0u64 => .Sha1,
+            1u64 => .Sha256,
+            2u64 => .Sha384,
+            _ => .Sha512,
+        }
+        let _ = try bloody_jose.JoseCrypto.rsa_sign_pkcs1(bad_priv.clone(), rsa_h, ct32.view_of())
+        let _ = try bloody_jose.JoseCrypto.rsa_sign_pss(bad_priv.clone(), rsa_h, ct32.view_of())
+        let _ = try bloody_jose.JoseCrypto.rsa_oaep_decrypt(bad_priv, oaep_h, n_bad.view_of())
 
-        // 4. All-zero X25519 low-order point & exact-length ML-DSA-44 garbage
+        // 4. All-zero X25519 low-order point & exact-length ML-DSA-44/65/87 garbage
         let zeros32: [u8; 32] = [0u8; 32]
         let _ = try bloody_jose.JoseCrypto.x25519_ecdh(zeros32, zeros32)
-        let _ = bloody_jose.JoseCrypto.mldsa_verify(.MlDsa44, fuzz_exact_vec(1312u64, mut t).view_of(), empty.view_of(), fuzz_exact_vec(2420u64, mut t).view_of())
+        let m_choice: u64 = t.pick(3u64)
+        if m_choice == 0u64 {
+            let _ = bloody_jose.JoseCrypto.mldsa_verify(.MlDsa44, fuzz_exact_vec(1312u64, mut t).view_of(), empty.view_of(), fuzz_exact_vec(2420u64, mut t).view_of())
+        } else if m_choice == 1u64 {
+            let _ = bloody_jose.JoseCrypto.mldsa_verify(.MlDsa65, fuzz_exact_vec(1952u64, mut t).view_of(), empty.view_of(), fuzz_exact_vec(3309u64, mut t).view_of())
+        } else {
+            let _ = bloody_jose.JoseCrypto.mldsa_verify(.MlDsa87, fuzz_exact_vec(2592u64, mut t).view_of(), empty.view_of(), fuzz_exact_vec(4627u64, mut t).view_of())
+        }
     }
 }
