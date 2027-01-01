@@ -9,12 +9,12 @@
 /// package's capability ceiling; `bloody_jose_awslc` itself never reads clocks or `std.sys.Random`.
 Package {
     name: "bloody_jose_awslc"
-    version: "0.4.3"
+    version: "0.5.0"
     src: "src"
     caps: [.Clock, .Random]
     test_caps: [.Stdio, .Scheduler]
     deps: [
-        Dep { name: "bloody_jose", source: .Git { url: "https://github.com/aerox0/bloody-jose.git", tag: "v0.4.3" }, caps: [.Clock, .Random] }
+        Dep { name: "bloody_jose", source: .Git { url: "https://github.com/aerox0/bloody-jose.git", tag: "v0.5.0" }, caps: [.Clock, .Random] }
     ]
     test_deps: [
         Dep { name: "crypto", source: .Blood }
@@ -90,20 +90,15 @@ Package {
                 sha256: "da23710d6859201dab5ff5200446b11de16dd81ecb5908af30c365230a6fc0fe"
             },
         ]
-        common: Link {
-            c_sources: ["jose_shim.c"]
-            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O3"]
-            libs: ["anomaly_awslc_crypto"]
-        }
-        linux: Link {
-            libs: ["dl"]
-            ld_flags: ["-pthread"]
-        }
-        macos: Link {
-            ld_flags: ["-pthread"]
-        }
-        windows: Link {
-            libs: ["ws2_32", "advapi32", "bcrypt", "user32"]
-        }
+        links: [
+            Link {
+                c_sources: ["jose_shim.c"]
+                c_flags: ["-std=c11", "-Wall", "-Wextra", "-O3"]
+                libs: ["anomaly_awslc_crypto"]
+            }
+            Link { target: "macos", ld_flags: ["-pthread"] }
+            Link { target: "linux", libs: ["dl"], ld_flags: ["-pthread"] }
+            Link { target: "windows", libs: ["ws2_32", "advapi32", "bcrypt", "user32"] }
+        ]
     }
 }

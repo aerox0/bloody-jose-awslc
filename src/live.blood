@@ -598,6 +598,9 @@ pub layer Live: bloody_jose.JoseCrypto needs { Sys } {
     }
 
     fn ed25519_verify(pub_key: [u8; 32], msg: [u8], sig: [u8; 64]) -> bool {
+        if !std.crypto.ed25519_public_key_valid(pub_key) {
+            return false
+        }
         Sys.ed25519_verify(pub_key, msg, sig) == 1i32
     }
 
