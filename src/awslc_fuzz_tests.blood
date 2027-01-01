@@ -1,0 +1,158 @@
+namespace bloody_jose_awslc
+
+// ============================================================================
+// Adversarial C11 FFI Fuzz Target (`jose_shim.c`) for ASan / UBSan testing.
+// Formal verification in Z3 / Blood `pkg/verify` covers pure Blood logic, NOT
+// C11 memory safety across the FFI boundary. Running this target under
+// `blood test --engine native --asan` and `--ubsan` hunts buffer overflows,
+// null derefs, OOB reads, leaks, and C UB on arbitrary malformed inputs.
+// ============================================================================
+
+test "fuzz_awslc_c11_ffi_boundary_adversarial" (_seed: u64, mut t: std.Tape) {
+    provide { std.sys.Host, Sys, Live } {
+        let key: Vec<u8> = t.bytes(80u64)
+        let data: Vec<u8> = t.bytes(128u64)
+        let aad: Vec<u8> = t.bytes(64u64)
+        let sig: Vec<u8> = t.bytes(160u64)
+        let pub_x: Vec<u8> = t.bytes(72u64)
+        let pub_y: Vec<u8> = t.bytes(72u64)
+        let priv_d: Vec<u8> = t.bytes(72u64)
+
+        // 1. HMAC & PBKDF2 with arbitrary key/salt/iterations/dk_len
+        let hash: bloody_jose.HashAlg = match t.pick(3u64) {
+            0u64 => .Sha256,
+            1u64 => .Sha384,
+            _ => .Sha512,
+        }
+        let _ = try bloody_jose.JoseCrypto.hmac(hash, key.view_of(), data.view_of())
+        let iters: u32 = (t.pick(5u64) + 1u64).to_u32()
+        let dk_len: u64 = t.pick(72u64)
+        let _ = try bloody_jose.JoseCrypto.pbkdf2(hash, key.view_of(), aad.view_of(), iters, dk_len)
+
+        // 2. AES-GCM open, AES-CBC-HMAC decrypt, AES-CBC raw decrypt, AES-KW unwrap
+        let iv12: [u8; 12] = [0x11u8; 12]
+        let tag16: [u8; 16] = [0x22u8; 16]
+        let iv16: [u8; 16] = [0x33u8; 16]
+        let _ = try bloody_jose.JoseCrypto.aes_gcm_open(key.view_of(), iv12, aad.view_of(), data.view_of(), tag16)
+        let cbc_enc: bloody_jose.ContentEncAlg = match t.pick(3u64) {
+            0u64 => .A128CbcHs256,
+            1u64 => .A192CbcHs384,
+            _ => .A256CbcHs512,
+        }
+        let _ = try bloody_jose.JoseCrypto.aes_cbc_hmac_decrypt(cbc_enc, key.view_of(), iv16, aad.view_of(), data.view_of(), sig.view_of())
+        let _ = try bloody_jose.JoseCrypto.aes_cbc_decrypt_raw(key.view_of(), iv16, data.view_of(), t.pick(2u64) == 1u64)
+        let _ = try bloody_jose.JoseCrypto.aes_kw_unwrap(key.view_of(), data.view_of())
+
+        // 3. ECDSA verify / sign, ECDH derive across all 3 NIST curves with arbitrary malformed coordinates
+        let crv: bloody_jose.EcCurve = match t.pick(3u64) {
+            0u64 => .P256,
+            1u64 => .P384,
+            _ => .P521,
+        }
+        let _ = bloody_jose.JoseCrypto.ec_verify(crv, pub_x.view_of(), pub_y.view_of(), hash, data.view_of(), sig.view_of())
+        let _ = try bloody_jose.JoseCrypto.ec_sign(crv, priv_d.view_of(), hash, data.view_of())
+        let _ = try bloody_jose.JoseCrypto.ec_ecdh(crv, priv_d.view_of(), pub_x.view_of(), pub_y.view_of())
+        let _ = try bloody_jose.JoseCrypto.ec_public(crv, priv_d.view_of())
+
+        // 4. RSA verify (PKCS1 & PSS) and OAEP decrypt with arbitrary/malformed modulus/exponent/CRT components
+        let bad_rsa_pub: bloody_jose.RsaRawPublic = bloody_jose.RsaRawPublic {
+            n: sig.clone(),
+            e: aad.clone(),
+        }
+        let _ = bloody_jose.JoseCrypto.rsa_verify_pkcs1(bad_rsa_pub.clone(), hash, data.view_of(), key.view_of())
+        let _ = bloody_jose.JoseCrypto.rsa_verify_pss(bad_rsa_pub.clone(), hash, data.view_of(), key.view_of())
+        let _ = try bloody_jose.JoseCrypto.rsa_oaep_encrypt(bad_rsa_pub, hash, data.view_of())
+
+        // 5. Ed25519 / X25519 / ML-DSA with arbitrary raw buffers
+        let pk32: [u8; 32] = [0x55u8; 32]
+        let sig64: [u8; 64] = [0x66u8; 64]
+        let _ = bloody_jose.JoseCrypto.ed25519_verify(pk32, data.view_of(), sig64)
+        let _ = try bloody_jose.JoseCrypto.x25519_ecdh(pk32, pk32)
+        let mldsa_alg: bloody_jose.MldsaAlg = match t.pick(3u64) {
+            0u64 => .MlDsa44,
+            1u64 => .MlDsa65,
+            _ => .MlDsa87,
+        }
+        let _ = bloody_jose.JoseCrypto.mldsa_verify(mldsa_alg, sig.view_of(), data.view_of(), key.view_of())
+    }
+}
+
+priv fn fuzz_exact_vec(len: u64, mut t: std.Tape) -> Vec<u8> {
+    let raw: Vec<u8> = t.bytes(len)
+    let out: Vec<u8> = Vec.with_capacity<u8>(len)
+    let i: u64 = 0u64
+    while i < len {
+        if i < raw.len() {
+            out.push(raw[i])
+        } else {
+            out.push(0x00u8)
+        }
+        i += 1u64
+    }
+    out
+}
+
+test "fuzz_awslc_c11_valid_len_empty_and_rsa_private_crt" (_seed: u64, mut t: std.Tape) {
+    provide { std.sys.Host, Sys, Live } {
+        // 1. Exact valid key lengths (16/24/32/48/64) + empty slices (tests len==0 C11 UB in memcpy/memcmp!)
+        let empty: Vec<u8> = Vec.new<u8>()
+        let k16: Vec<u8> = fuzz_exact_vec(16u64, mut t)
+        let k32: Vec<u8> = fuzz_exact_vec(32u64, mut t)
+        let k64: Vec<u8> = fuzz_exact_vec(64u64, mut t)
+        let iv12: [u8; 12] = [0x01u8; 12]
+        let iv16: [u8; 16] = [0x02u8; 16]
+        let tag16: [u8; 16] = [0x03u8; 16]
+        let ct32: Vec<u8> = fuzz_exact_vec(32u64, mut t)
+
+        let _ = try bloody_jose.JoseCrypto.hmac(.Sha256, empty.view_of(), empty.view_of())
+        let _ = try bloody_jose.JoseCrypto.pbkdf2(.Sha256, empty.view_of(), empty.view_of(), 1u32, 32u64)
+        let _ = try bloody_jose.JoseCrypto.aes_gcm_seal(k32.view_of(), iv12, empty.view_of(), empty.view_of())
+        let _ = try bloody_jose.JoseCrypto.aes_gcm_open(k32.view_of(), iv12, empty.view_of(), empty.view_of(), tag16)
+        let _ = try bloody_jose.JoseCrypto.aes_cbc_hmac_decrypt(.A256CbcHs512, k64.view_of(), iv16, empty.view_of(), ct32.view_of(), k32.view_of())
+        let _ = try bloody_jose.JoseCrypto.aes_cbc_decrypt_raw(k16.view_of(), iv16, ct32.view_of(), true)
+        let _ = try bloody_jose.JoseCrypto.aes_cbc_decrypt_raw(k16.view_of(), iv16, empty.view_of(), true)
+        let _ = try bloody_jose.JoseCrypto.aes_kw_wrap(k32.view_of(), k32.view_of())
+        let _ = try bloody_jose.JoseCrypto.aes_kw_unwrap(k32.view_of(), fuzz_exact_vec(40u64, mut t).view_of())
+
+        // 2. Exact P-256/P-384/P-521 coordinate widths (off-curve, infinity, >= prime, zero d)
+        let (crv, coord_len): (bloody_jose.EcCurve, u64) = match t.pick(3u64) {
+            0u64 => (.P256, 32u64),
+            1u64 => (.P384, 48u64),
+            _ => (.P521, 66u64),
+        }
+        let px: Vec<u8> = fuzz_exact_vec(coord_len, mut t)
+        let py: Vec<u8> = fuzz_exact_vec(coord_len, mut t)
+        let pd: Vec<u8> = fuzz_exact_vec(coord_len, mut t)
+        let rs: Vec<u8> = fuzz_exact_vec(coord_len * 2u64, mut t)
+        let _ = bloody_jose.JoseCrypto.ec_verify(crv, px.view_of(), py.view_of(), .Sha256, empty.view_of(), rs.view_of())
+        let _ = try bloody_jose.JoseCrypto.ec_ecdh(crv, pd.view_of(), px.view_of(), py.view_of())
+        let _ = try bloody_jose.JoseCrypto.ec_sign(crv, pd.view_of(), .Sha256, empty.view_of())
+        let _ = try bloody_jose.JoseCrypto.ec_public(crv, pd.view_of())
+
+        // 3. Malformed 2048-bit RSA private CRT keys into rsa_sign_pkcs1 / rsa_sign_pss / rsa_oaep_decrypt
+        //    (hunts BN_bin2bn / RSA_set0_key / RSA_set0_factors / RSA_set0_crt_params leaks or crashes!)
+        let n_bad: Vec<u8> = fuzz_exact_vec(256u64, mut t)
+        let e_bad: Vec<u8> = [0x01u8, 0x00u8, 0x01u8]
+        let d_bad: Vec<u8> = fuzz_exact_vec(256u64, mut t)
+        let p_bad: Vec<u8> = fuzz_exact_vec(128u64, mut t)
+        let q_bad: Vec<u8> = fuzz_exact_vec(128u64, mut t)
+        let bad_priv: bloody_jose.RsaRawPrivate = bloody_jose.RsaRawPrivate {
+            n: n_bad.clone(),
+            e: e_bad.clone(),
+            d: d_bad,
+            p: .Some(p_bad.clone()),
+            q: .Some(q_bad.clone()),
+            dp: .Some(p_bad.clone()),
+            dq: .Some(q_bad.clone()),
+            qi: .Some(p_bad),
+        }
+        let _ = try bloody_jose.JoseCrypto.rsa_sign_pkcs1(bad_priv.clone(), .Sha256, ct32.view_of())
+        let _ = try bloody_jose.JoseCrypto.rsa_sign_pss(bad_priv.clone(), .Sha256, ct32.view_of())
+        let _ = try bloody_jose.JoseCrypto.rsa_oaep_decrypt(bad_priv, .Sha256, n_bad.view_of())
+
+        // 4. All-zero X25519 low-order point & exact-length ML-DSA-44 garbage
+        let zeros32: [u8; 32] = [0u8; 32]
+        let _ = try bloody_jose.JoseCrypto.x25519_ecdh(zeros32, zeros32)
+        let _ = bloody_jose.JoseCrypto.mldsa_verify(.MlDsa44, fuzz_exact_vec(1312u64, mut t).view_of(), empty.view_of(), fuzz_exact_vec(2420u64, mut t).view_of())
+    }
+}
