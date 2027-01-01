@@ -1,10 +1,10 @@
 # bloody-jose-awslc
 
-Recommended native **AWS-LC** `JoseCrypto` backend for [**`bloody-jose`**](https://github.com/aerox0/bloody-jose) targeting **Blood `0.0.28`**.
+Recommended native **AWS-LC** `JoseCrypto` backend for [**`bloody-jose`**](https://github.com/aerox0/bloody-jose) targeting **Blood `0.0.29`**.
 
-Links Blood `0.0.28`'s pinned, symbol-prefixed `anomalyco/awslc` (`v5.19.0-1`) static archives (`libanomaly_awslc_crypto`) through a lock-free C11 shim ([`jose_shim.c`](jose_shim.c)) with **26 `blood_jose_*` symbols**, a bounded 4-slot thread-local prepared-key cache (`OPENSSL_cleanse`'d on eviction and thread exit), and **zero `std.Unsafe`**, so it coexists cleanly in the same binary with `crypto.awslc` and `tls.awslc`.
+Links Blood `0.0.29`'s pinned, symbol-prefixed `anomalyco/awslc` (`v5.19.0-1`) static archives (`libanomaly_awslc_crypto`) through a lock-free C11 shim ([`jose_shim.c`](jose_shim.c)) with **26 `blood_jose_*` symbols**, a bounded 4-slot thread-local prepared-key cache (`OPENSSL_cleanse`'d on eviction and thread exit), and **zero `std.Unsafe`**, so it coexists cleanly in the same binary with `crypto.awslc` and `tls.awslc`.
 
-> **When do you need this package?** `bloody-jose` already supports Blood's built-in `crypto.awslc` for `HS*`, `EdDSA`/`Ed25519`, `A128GCM`/`A256GCM` (`A128GCMKW`/`A256GCMKW`), and `PBES2-HS256+A128KW` with no extra repository. Install **`bloody-jose-awslc`** when you also want AWS-LC acceleration for **post-quantum `ML-DSA-44`/`65`/`87`** (`EVP_PKEY_PQDSA`), **RSA** (`RS*`, `PS*`, `RSA-OAEP*`), **NIST EC** (`P-256`/`P-384`/`P-521`), **`X25519`**, **`AES-CBC`** (`A*CBC-HS*`), **`AES-KW`** (`A128KW`/`A192KW`/`A256KW`), **`A192GCM`**, and **`PBES2-HS384`/`512`**.
+> **When do you need this package?** On Blood `0.0.29`, `bloody-jose` already delegates `HS*`, `EdDSA`/`Ed25519`, `A128GCM`/`A256GCM`, `PBES2-HS256`, **`ES256`/`ES384`**, and **`RS*`/`PS*`** through Blood's built-in `crypto.awslc` with no extra repository. Install **`bloody-jose-awslc`** when you also want AWS-LC acceleration for **post-quantum `ML-DSA-44`/`65`/`87`** (`EVP_PKEY_PQDSA`), **`AES-CBC`** (`A*CBC-HS*` JWE session cache), **`AES-KW`**, **`A192GCM`**, **`PBES2-HS384`/`512`**, **`RSA-OAEP*`**, **`P-521` (`ES512`)**, **`ECDH-ES` / `X25519`**, **RSA/EC key generation**, and **thread-local `EVP_PKEY` LRU caching**.
 
 > **Trust boundary & status:** `bloody_jose_awslc` declares `allow_ffi: true` and runs native C/assembly from pinned `anomalyco/awslc` (`v5.19.0-1`) archives. It declares `caps: [.Clock, .Random]` solely so its `bloody_jose` dependency fits under its capability ceiling; the shim itself never reads clocks or `std.sys.Random`, calls `ERR_clear_error()` on entry and exit, and cleanses secret buffers with `OPENSSL_cleanse`.
 
@@ -13,8 +13,8 @@ Links Blood `0.0.28`'s pinned, symbol-prefixed `anomalyco/awslc` (`v5.19.0-1`) s
 Install directly from the repo root (no `--path` flag required):
 
 ```sh
-blood pkg add github:aerox0/bloody-jose@v0.4.0 --name bloody_jose --caps Clock,Random
-blood pkg add github:aerox0/bloody-jose-awslc@v0.4.0 --name bloody_jose_awslc --allow-ffi --caps Clock,Random
+blood pkg add github:aerox0/bloody-jose@v0.5.0 --name bloody_jose --caps Clock,Random
+blood pkg add github:aerox0/bloody-jose-awslc@v0.5.0 --name bloody_jose_awslc --allow-ffi --caps Clock,Random
 ```
 
 ## Wiring
